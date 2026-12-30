@@ -426,7 +426,7 @@ function ChatScreen() {
     if (event.ctrl && event.name === "d") {
       event.preventDefault()
       event.stopPropagation()
-      void deleteChannelDialog()
+      if (!dialogOpen()) void deleteChannelDialog()
       return
     }
     handleEscape(event)
@@ -464,7 +464,7 @@ function ChatScreen() {
 
   context.keymap.layer(() => ({
     mode: "global",
-    priority: 20,
+    priority: 100,
     commands: [
       {
         id: "agent-channels.new",
@@ -492,7 +492,11 @@ function ChatScreen() {
         title: "Channels: Delete channel",
         group: "Agent Channels",
         palette: true,
-        run: () => void deleteChannelDialog(),
+        bind: "ctrl+d",
+        run: () => {
+          if (dialogOpen()) return
+          void deleteChannelDialog()
+        },
       },
       {
         id: "agent-channels.refresh",
@@ -502,6 +506,7 @@ function ChatScreen() {
         run: () => void refreshAll(),
       },
     ],
+    bindings: ["agent-channels.delete"],
   }))
 
   const connectionColor = () => {
