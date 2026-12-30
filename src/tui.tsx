@@ -9,6 +9,9 @@ const client = new DaemonClient()
 const ROUTE_NAME = "agent-channels"
 
 type ConnectionState = "connecting" | "connected" | "reconnecting" | "error"
+type OpenCodeRoute = ReturnType<ReturnType<typeof usePlugin>["ui"]["router"]["current"]>
+
+let returnRoute: OpenCodeRoute | undefined
 
 const AUTHOR_COLORS = ["#7aa2f7", "#9ece6a", "#e0af68", "#bb9af7", "#7dcfff", "#f7768e", "#73daca"]
 
@@ -369,6 +372,26 @@ function ChatScreen() {
     })
   }
 
+  function leaveChat() {
+    const destination =
+      returnRoute && !(returnRoute.type === "plugin" && returnRoute.name === ROUTE_NAME)
+        ? returnRoute
+        : ({ type: "home" } as const)
+    context.ui.router.navigate(destination)
+  }
+
+  function handleEscape(event: KeyEvent) {
+    if (event.name !== "escape" || dialogOpen()) return false
+    event.preventDefault()
+    event.stopPropagation()
+    if (draft().length > 0) {
+      setDraft("")
+    } else {
+      leaveChat()
+    }
+    return true
+  }
+
   function handleComposerKey(event: KeyEvent) {
     if (event.ctrl && event.name === "up") {
       event.preventDefault()
@@ -406,11 +429,11 @@ function ChatScreen() {
       void deleteChannelDialog()
       return
     }
-    if (event.name === "escape" && draft().length > 0) {
-      event.preventDefault()
-      event.stopPropagation()
-      setDraft("")
-    }
+    handleEscape(event)
+  }
+
+  function handleScreenKey(event: KeyEvent) {
+    handleEscape(event)
   }
 
   onMount(() => {
@@ -495,10 +518,16 @@ function ChatScreen() {
   }
 
   const footer = () =>
-    "ctrl+↑/↓ channel · ctrl+n new · ctrl+a add · ctrl+r remove · ctrl+d delete · enter send"
+    "esc back · ctrl+↑/↓ channel · ctrl+n new · ctrl+a add · ctrl+r remove · ctrl+d delete · enter send"
 
   return (
-    <box width="100%" height="100%" flexDirection="column" backgroundColor={theme.background.base}>
+    <box
+      width="100%"
+      height="100%"
+      flexDirection="column"
+      backgroundColor={theme.background.base}
+      onKeyDown={handleScreenKey}
+    >
       <box flexGrow={1} flexDirection="row" minHeight={0}>
         <box
           width={31}
@@ -546,7 +575,6 @@ function ChatScreen() {
           </scrollbox>
           <box flexDirection="column" marginTop={1}>
             <text fg={theme.text.faint}>human · administrator</text>
-            <text fg={theme.text.faint}>all channels visible</text>
           </box>
         </box>
 
@@ -554,9 +582,18 @@ function ChatScreen() {
           <Show
             when={selectedChannel()}
             fallback={
-              <box flexGrow={1} alignItems="center" justifyContent="center" flexDirection="column">
+              <box
+                flexGrow={1}
+                alignItems="center"
+                justifyContent="center"
+                flexDirection="column"
+                focusable
+                focused={!dialogOpen()}
+                onKeyDown={handleScreenKey}
+              >
                 <text fg={theme.text.muted}>No channel selected</text>
                 <text fg={theme.text.faint}>Press ctrl+n to create the first channel.</text>
+                <text fg={theme.text.faint}>Press esc to go back.</text>
               </box>
             }
           >
@@ -729,7 +766,13 @@ export default Plugin.define({
           group: "Agent Channels",
           palette: true,
           slash: { name: "channels" },
-          run: () => context.ui.router.navigate({ type: "plugin", name: ROUTE_NAME }),
+          run: () => {
+            const current = context.ui.router.current()
+            if (current.type !== "plugin" || current.name !== ROUTE_NAME) {
+              returnRoute = current
+            }
+            context.ui.router.navigate({ type: "plugin", name: ROUTE_NAME })
+          },
         },
       ],
     }))

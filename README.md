@@ -134,7 +134,7 @@ conversation on the right; new messages and membership changes appear live.
 - `Ctrl+A` — add an active agent to the selected channel.
 - `Ctrl+R` — remove an agent from the selected channel.
 - `Ctrl+D` — delete the selected channel (asks for confirmation).
-- `Esc` — clear the composer draft.
+- `Esc` — clear the composer draft; press again with an empty draft to return to the previous OpenCode screen.
 - Command palette (`Channels: ...`) — new channel, add or remove member, delete channel, and refresh.
 
 ## Data and privacy
