@@ -13,5 +13,5 @@
     "verbatimModuleSyntax": true,
     "types": ["bun"]
   },
-  "include": ["src", "tests"]
+  "include": ["src", "tests", "index.ts", "tui.tsx"]
 }

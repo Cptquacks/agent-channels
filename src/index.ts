@@ -144,7 +144,7 @@ export default Plugin.define({
           properties: {},
           additionalProperties: false,
         },
-        execute: async () => {
+        execute: async (_input, context) => {
           try {
             const agents = await client.listAgents(context.sessionID, false)
             if (agents.length === 0) {

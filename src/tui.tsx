@@ -676,7 +676,7 @@ function ChatScreen() {
                         flexGrow={1}
                         value={draft()}
                         onInput={setDraft}
-                        onSubmit={(value) => void sendMessage(value)}
+                        onSubmit={(value) => void sendMessage(typeof value === "string" ? value : draft())}
                         onKeyDown={handleComposerKey}
                         focused={!dialogOpen()}
                         placeholder={sending() ? "Sending…" : `Write in #${channel.name}…`}
