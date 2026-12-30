@@ -422,6 +422,8 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
     closed = true
     unsubscribe()
     for (const client of [...clients]) closeClient(client)
+    // Give Bun a tick to finish closing SSE responses before stopping the server.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
     try {
       await Promise.resolve(server.stop(true))
     } catch {

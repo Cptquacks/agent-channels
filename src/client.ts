@@ -448,9 +448,13 @@ export async function subscribeDaemonEvents(options: SubscribeOptions): Promise<
         throw new DaemonApiError("events_unavailable", `Event stream failed with status ${response.status}`, response.status)
       }
       onOpen?.()
-      await readSse(response.body, (event) => {
-        if (!signal.aborted) onEvent(event)
-      })
+      await readSse(
+        response.body,
+        (event) => {
+          if (!signal.aborted) onEvent(event)
+        },
+        signal,
+      )
     } catch (error) {
       if (signal.aborted || isAbortLike(error, signal)) return
       onError?.(error)
@@ -488,12 +492,20 @@ function parseSseBlock(block: string): DaemonEvent | undefined {
 async function readSse(
   body: ReadableStream<Uint8Array>,
   onEvent: (event: DaemonEvent) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
+  const cancel = () => {
+    void reader.cancel().catch(() => {})
+  }
+  if (signal) {
+    if (signal.aborted) cancel()
+    else signal.addEventListener("abort", cancel, { once: true })
+  }
   let buffer = ""
   try {
-    while (true) {
+    while (!signal?.aborted) {
       const { done, value } = await reader.read()
       if (done) break
       buffer += decoder.decode(value, { stream: true })
@@ -508,6 +520,8 @@ async function readSse(
       }
     }
   } finally {
+    signal?.removeEventListener("abort", cancel)
+    cancel()
     reader.releaseLock()
   }
 }
