@@ -598,7 +598,7 @@ function ChatScreen() {
   }
 
   const footer = () =>
-    "esc back · ctrl+↑/↓ channel · ctrl+n/a/r/d new/add/rm/del · enter send"
+    "esc back · ctrl+↑/↓ channel · ctrl+n new chat · ctrl+a add agent · ctrl+r remove agent · ctrl+d delete room · enter send"
 
   return (
     <box
