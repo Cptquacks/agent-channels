@@ -146,7 +146,7 @@ export default Plugin.define({
         },
         execute: async () => {
           try {
-            const agents = await client.listAgents(false)
+            const agents = await client.listAgents(context.sessionID, false)
             if (agents.length === 0) {
               return { content: "No active agents. Other sessions must call agent_register first." }
             }

@@ -272,8 +272,11 @@ export class DaemonClient {
     return request<AgentInfo>("POST", "/v1/agents/register", { sessionID, alias })
   }
 
-  async listAgents(includeInactive = false): Promise<AgentInfo[]> {
-    const result = await request<AgentListResult>("GET", `/v1/agents${query({ all: includeInactive ? 1 : undefined })}`)
+  async listAgents(sessionID: string, includeInactive = false): Promise<AgentInfo[]> {
+    const result = await request<AgentListResult>(
+      "GET",
+      `/v1/agents${query({ sessionID, all: includeInactive ? 1 : undefined })}`,
+    )
     return result.agents
   }
 
@@ -344,6 +347,14 @@ export class DaemonClient {
   async humanListChannels(): Promise<ChannelSummary[]> {
     const result = await request<ChannelListResult>("GET", "/v1/human/channels")
     return result.channels
+  }
+
+  async humanListAgents(includeInactive = false): Promise<AgentInfo[]> {
+    const result = await request<AgentListResult>(
+      "GET",
+      `/v1/human/agents${query({ all: includeInactive ? 1 : undefined })}`,
+    )
+    return result.agents
   }
 
   async humanCreateChannel(input: { name: string; topic?: string; members?: string[] }): Promise<ChannelSummary> {

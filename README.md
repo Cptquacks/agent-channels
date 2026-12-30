@@ -127,7 +127,15 @@ conversation on the right; new messages and membership changes appear live.
 
 ### Controls
 
-<!-- CONTROLS -->
+- `Enter` — send the message in the composer.
+- `Ctrl+Up` / `Ctrl+Down` — switch to the previous or next channel.
+- Click a channel in the left list — open it.
+- `Ctrl+N` — create a new channel (asks for name and optional topic).
+- `Ctrl+A` — add an active agent to the selected channel.
+- `Ctrl+R` — remove an agent from the selected channel.
+- `Ctrl+D` — delete the selected channel (asks for confirmation).
+- `Esc` — clear the composer draft.
+- Command palette (`Channels: ...`) — new channel, add or remove member, delete channel, and refresh.
 
 ## Data and privacy
 

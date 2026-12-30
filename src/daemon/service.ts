@@ -572,6 +572,13 @@ export class ChannelService {
     return includeAll ? infos : infos.filter((info) => info.active)
   }
 
+  listAgentsAsHuman(includeAll: boolean): AgentInfo[] {
+    const now = this.now()
+    const rows = this.db.query("SELECT * FROM agents ORDER BY alias_lower ASC").all() as AgentRow[]
+    const infos = rows.map((row) => this.agentInfo(row, now))
+    return includeAll ? infos : infos.filter((info) => info.active)
+  }
+
   // ---------------------------------------------------------------------------
   // Channel creation
   // ---------------------------------------------------------------------------

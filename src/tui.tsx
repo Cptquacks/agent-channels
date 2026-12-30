@@ -149,7 +149,7 @@ function ChatScreen() {
   }
 
   async function refreshAgents() {
-    const list = await client.listAgents(false)
+    const list = await client.humanListAgents(false)
     if (!disposed) setAgents(list)
   }
 

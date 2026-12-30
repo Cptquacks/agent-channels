@@ -305,6 +305,12 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
     // ------------------------------------------------------------------
     // Human endpoints
     // ------------------------------------------------------------------
+    if (method === "GET" && segmentsAre(segments, ["v1", "human", "agents"])) {
+      const allParam = url.searchParams.get("all")
+      const includeAll = allParam === "1" || allParam === "true"
+      return jsonResponse({ agents: service.listAgentsAsHuman(includeAll) })
+    }
+
     if (segmentsAre(segments, ["v1", "human", "channels"])) {
       if (method === "GET") {
         return jsonResponse({ channels: service.listChannelsAsHuman() })

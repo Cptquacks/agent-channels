@@ -42,7 +42,7 @@ describe("DaemonClient integration", () => {
     await client.registerAgent("session-backend", "backend")
     expect(frontend.alias).toBe("frontend")
 
-    const agents = await client.listAgents()
+    const agents = await client.listAgents("session-frontend")
     expect(agents.map((agent) => agent.alias).sort()).toEqual(["backend", "frontend"])
 
     const channel = await client.createChannel("session-frontend", {
@@ -52,6 +52,10 @@ describe("DaemonClient integration", () => {
     })
     expect(channel.name).toBe("wulf room")
     expect(channel.members.map((member) => member.alias)).toEqual(["frontend", "backend"])
+
+    // The initial member sees the creation system message as unread; drain it first.
+    const initial = await client.wait("session-backend", { timeoutMs: 500 })
+    expect(initial.messages.map((item) => item.message.kind)).toEqual(["system"])
 
     const waited = client.wait("session-backend", { timeoutMs: 500 })
     await Bun.sleep(30)
@@ -76,6 +80,9 @@ describe("DaemonClient integration", () => {
     const detail = await client.history("session-frontend", channel.id, { limit: 100 })
     expect(detail.messages.map((message) => message.text)).toContain("Use { id, title, done }.")
     expect(detail.messages.map((message) => message.text)).toContain("What is the response shape?")
+
+    const humanAgents = await client.humanListAgents()
+    expect(humanAgents.map((agent) => agent.alias).sort()).toEqual(["backend", "frontend"])
 
     const humanChannels = await client.humanListChannels()
     expect(humanChannels).toHaveLength(1)
