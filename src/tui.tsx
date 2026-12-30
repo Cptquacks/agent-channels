@@ -715,13 +715,13 @@ function ChatScreen() {
                   <scrollbox
                     flexGrow={1}
                     width="100%"
-                    minHeight={0}
+                    maxHeight={"100%"}
                     scrollY
                     stickyScroll
                     stickyStart="bottom"
                     focused={false}
                   >
-                    <box flexDirection="column" paddingRight={1}>
+                    <box flexDirection="column">
                       <Show
                         when={messages().length > 0}
                         fallback={
@@ -789,9 +789,8 @@ function ChatScreen() {
                     flexDirection="column"
                     border={["top"]}
                     borderColor={theme.border.base}
-                    paddingTop={1}
-                    padding={3}
-                    marginTop={1}
+                    padding={1}
+                    overflow="scroll"
                   >
                     <textarea
                       ref={input}
