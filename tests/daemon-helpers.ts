@@ -16,6 +16,10 @@ import type {
   MemberMutationResult,
   Message,
   WaitResult,
+  WakeAckResult,
+  WakeClaimResult,
+  WakeInfo,
+  WakeReleaseResult,
 } from "../src/shared/types.ts"
 
 export interface ApiResponse<T = unknown> {
@@ -108,6 +112,27 @@ export class TestDaemon {
 
   async register(sessionID: string, alias: string): Promise<AgentInfo> {
     return this.call<AgentInfo>("POST", "/v1/agents/register", { sessionID, alias })
+  }
+
+  async heartbeat(sessionID: string): Promise<AgentInfo> {
+    return this.call<AgentInfo>("POST", "/v1/agents/heartbeat", { sessionID })
+  }
+
+  async pendingWakes(): Promise<WakeInfo[]> {
+    const res = await this.call<{ wakes: WakeInfo[] }>("GET", "/v1/wakes/pending")
+    return res.wakes
+  }
+
+  async claimWake(id: number): Promise<WakeClaimResult> {
+    return this.call<WakeClaimResult>("POST", "/v1/wakes/claim", { id })
+  }
+
+  async ackWake(id: number, claimToken: string): Promise<WakeAckResult> {
+    return this.call<WakeAckResult>("POST", "/v1/wakes/ack", { id, claimToken })
+  }
+
+  async releaseWake(id: number, claimToken: string): Promise<WakeReleaseResult> {
+    return this.call<WakeReleaseResult>("POST", "/v1/wakes/release", { id, claimToken })
   }
 
   async listAgents(sessionID: string, all = false): Promise<AgentInfo[]> {

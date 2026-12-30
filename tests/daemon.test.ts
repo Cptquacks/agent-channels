@@ -316,12 +316,9 @@ describe("channel creation and initial members", () => {
     await d.register("s3", "Charlie")
     await d.backdateAlias("Charlie", 11 * 60_000)
     const before = (await d.humanList()).length
-    expectError(
-      await d.fetchRaw("POST", "/v1/human/channels", { name: "NoCharlie", members: ["Charlie"] }),
-      409,
-      "agent_inactive",
-    )
-    expect((await d.humanList()).length).toBe(before)
+    const withInactive = await d.humanCreate("WithCharlie", { members: ["Charlie"] })
+    expect(withInactive.members.map((m) => m.alias)).toEqual(["Charlie"])
+    expect((await d.humanList()).length).toBe(before + 1)
 
     // Duplicate names yield distinct IDs.
     const one = await d.createChannel("s1", "Same Name")
@@ -452,18 +449,18 @@ describe("membership management", () => {
       400,
       "invalid_alias",
     )
-    await d.backdateAlias("Charlie", 11 * 60_000)
-    expectError(
-      await d.fetchRaw("POST", `/v1/channels/${room.id}/members`, { sessionID: "s1", alias: "Charlie" }),
-      409,
-      "agent_inactive",
-    )
+    // Registered inactive agents can still be added by alias.
+    await d.register("s4", "Dana")
+    await d.backdateAlias("Dana", 11 * 60_000)
+    const addedInactive = await d.addMember("s1", room.id, "Dana")
+    expect(addedInactive.added).toBe("Dana")
+    expect(addedInactive.channel.members.map((m) => m.alias)).toEqual(["Alice", "Bob", "Dana"])
     // Re-touching Charlie makes him active again.
     await d.register("s3", "Charlie")
     const addedByBob = await d.addMember("s2", room.id, "Charlie")
     expect(addedByBob.added).toBe("Charlie")
     const charlieHistory = await d.history("s3", room.id)
-    expect(charlieHistory.messages.at(-1)).toMatchObject({ text: "Bob added Charlie", kind: "system", seq: 8 })
+    expect(charlieHistory.messages.at(-1)).toMatchObject({ text: "Bob added Charlie", kind: "system", seq: 9 })
 
     // >20 messages: join cursor is max(0, maxSeq - 20).
     const deep = await d.createChannel("s1", "Deep")

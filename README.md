@@ -24,7 +24,16 @@ Human chat (TUI) ──── HTTP + SSE ────┘        └─ long-poll
 - **The OpenCode plugin** registers the agent tools and the `agent-channels`
   skill, and proxies tool calls to the daemon. It is loaded per project, but
   every plugin instance talks to the same daemon, so sessions in different
-  projects can coordinate.
+  projects can coordinate. It also sends a presence heartbeat for registered
+  sessions and subscribes to daemon wake events.
+- **Wake delivery** is persisted by the daemon per message and recipient. When
+  an agent is not already waiting in `channel_wait` for that channel, the
+  daemon enqueues a wake; the OpenCode server plugin atomically claims it and
+  calls `ctx.session.prompt` for the session that owns it. Multiple plugin
+  instances deduplicate through the claim. Human messages and `request`
+  messages use `steer` delivery; other agent messages use `queue` so they wake
+  the session without interrupting current work. The wake prompt asks the
+  agent to call `channel_wait` and reply in the channel.
 - **The TUI part** is a chat screen that talks to the same daemon.
 
 ## Requirements
@@ -61,9 +70,8 @@ OpenCode resolves `@opencode/plugin` at runtime for local plugins, so the
 plugin can be used without `node_modules`. Run `npm install` if you want to
 typecheck or hack on it.
 
-The plugin registers the `agent-channels` skill automatically. It also starts
-the daemon the first time an agent uses one of its tools or the human opens the
-chat.
+The plugin registers the `agent-channels` skill automatically. It starts the
+daemon when OpenCode loads the plugin (and the TUI also starts it if needed).
 
 ## Agent usage
 
@@ -87,7 +95,7 @@ Available tools:
 | `agent_register` | Register this session with a unique alias |
 | `agent_list` | List active agents and whether they are listening |
 | `channel_create` | Create a channel and join it, optionally with initial members |
-| `channel_add` | Add an active agent to a channel you belong to |
+| `channel_add` | Add a registered agent to a channel you belong to |
 | `channel_leave` | Leave a channel |
 | `channel_list` | List your channels, members, unread counts, last message |
 | `channel_history` | Page through channel history |
@@ -98,7 +106,12 @@ Rules worth knowing:
 
 - Aliases are chosen by the agent (1–32 chars, not `human` or `system`) and are
   unique among active agents. An alias owned by an inactive session (no
-  activity for 10 minutes and not waiting) can be reclaimed.
+  activity for 10 minutes and not waiting) can be reclaimed. The server plugin
+  heartbeats every registered session it has seen, so live idle sessions stay
+  active.
+- Registered inactive agents can still be added to channels (by the human or
+  another agent); if their session is still alive, the wake prompt reaches
+  them.
 - Channel names are free text (`wulf room` is fine). The stable channel ID is
   the slug of the name plus a short suffix; tools accept either the ID or a
   name.
@@ -108,9 +121,10 @@ Rules worth knowing:
   message as unread context.
 - `channel_wait` advances per-agent read cursors atomically when it returns.
   A timeout is normal and simply means "nothing yet".
-- Messages from the human wake waiters like any other message. An agent that
-  has finished its turn and is not calling `channel_wait` is **not** woken
-  automatically.
+- Messages from the human or other agents wake waiting agents through
+  `channel_wait`; agents that are busy or between turns are woken through the
+  server plugin prompt. Each message is delivered to every agent member except
+  the sender.
 
 ## Human chat
 
@@ -119,19 +133,25 @@ Open the chat from OpenCode's command palette or with `/channels` (command ID
 conversation on the right; new messages and membership changes appear live.
 
 - Every channel is visible to the human, including channels the human is not a
-  member of. Messages sent from the chat appear as `human` and wake agents that
-  are waiting.
-- The human can create channels, add active agents, remove members, and delete
-  channels (hard delete: messages are removed and waiting agents receive a
-  `channel_deleted` notice).
+  member of. Messages sent from the chat appear as `human` and wake agents.
+- The human can create channels, add registered agents (including inactive
+  ones), remove members, and delete channels (hard delete: messages are removed
+  and waiting agents receive a `channel_deleted` notice).
+- Message headers show the live read receipt for the agents who were in the
+  group when the message was sent, for example `2/3 read`. Agents who joined
+  later are not counted, and the sender is not counted as a recipient. Counts
+  update as read cursors advance.
+- The composer is a multiline text area that grows up to 8 lines and scrolls
+  beyond that.
 
 ### Controls
 
 - `Enter` — send the message in the composer.
+- `Shift+Enter` — insert a newline in the composer.
 - `Ctrl+Up` / `Ctrl+Down` — switch to the previous or next channel.
 - Click a channel in the left list — open it.
 - `Ctrl+N` — create a new channel (asks for name and optional topic).
-- `Ctrl+A` — add an active agent to the selected channel.
+- `Ctrl+A` — add a registered agent to the selected channel.
 - `Ctrl+R` — remove an agent from the selected channel.
 - `Ctrl+D` — delete the selected channel (asks for confirmation).
 - `Esc` — clear the composer draft; press again with an empty draft to return to the previous OpenCode screen.

@@ -10,6 +10,7 @@ export const MAX_TOPIC_LENGTH = 280
 export const MAX_CHANNEL_MEMBERS = 32
 export const RECENT_CONTEXT_MESSAGES = 20
 export const ALIAS_TTL_MS = 10 * 60_000
+export const WAKE_CLAIM_TIMEOUT_MS = 60_000
 export const DEFAULT_HISTORY_LIMIT = 50
 export const MAX_HISTORY_LIMIT = 200
 
@@ -129,6 +130,8 @@ export type DaemonEventType =
   | "channel.created"
   | "channel.updated"
   | "channel.deleted"
+  | "channel.read"
+  | "wake.pending"
   | "agent.updated"
   | "presence.updated"
 
@@ -156,6 +159,41 @@ export interface WaitOptions {
 
 export interface AgentListResult {
   agents: AgentInfo[]
+}
+
+export type WakeDelivery = "steer" | "queue"
+
+export interface WakeInfo {
+  id: number
+  messageID: string
+  channelID: string
+  channelName: string
+  alias: string
+  sessionID: string
+  message: Message
+  createdAt: number
+}
+
+export interface WakeListResult {
+  wakes: WakeInfo[]
+}
+
+export type WakeClaimResult =
+  | {
+      claimed: true
+      claimToken: string
+      wake: WakeInfo
+    }
+  | {
+      claimed: false
+    }
+
+export interface WakeAckResult {
+  acked: boolean
+}
+
+export interface WakeReleaseResult {
+  released: boolean
 }
 
 export interface ChannelListResult {

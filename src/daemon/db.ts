@@ -100,6 +100,20 @@ CREATE TABLE IF NOT EXISTS human_reads (
   channel_id TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
   last_read_seq INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS wakes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  alias_lower TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  claimed_at INTEGER,
+  claim_token TEXT,
+  UNIQUE(message_id, alias_lower)
+);
+
+CREATE INDEX IF NOT EXISTS idx_wakes_alias ON wakes(alias_lower);
+CREATE INDEX IF NOT EXISTS idx_wakes_message ON wakes(message_id);
 `
 
 export function openDatabase(filePath: string): Database {

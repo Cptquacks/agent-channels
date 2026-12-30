@@ -25,6 +25,11 @@ import {
   type SendMessageInput,
   type WaitOptions,
   type WaitResult,
+  type WakeAckResult,
+  type WakeClaimResult,
+  type WakeInfo,
+  type WakeListResult,
+  type WakeReleaseResult,
 } from "./shared/types.ts"
 
 const REQUEST_TIMEOUT_MS = 15_000
@@ -278,6 +283,27 @@ export class DaemonClient {
       `/v1/agents${query({ sessionID, all: includeInactive ? 1 : undefined })}`,
     )
     return result.agents
+  }
+
+  async heartbeat(sessionID: string): Promise<AgentInfo> {
+    return request<AgentInfo>("POST", "/v1/agents/heartbeat", { sessionID })
+  }
+
+  async listPendingWakes(): Promise<WakeInfo[]> {
+    const result = await request<WakeListResult>("GET", "/v1/wakes/pending")
+    return result.wakes
+  }
+
+  async claimWake(id: number): Promise<WakeClaimResult> {
+    return request<WakeClaimResult>("POST", "/v1/wakes/claim", { id })
+  }
+
+  async ackWake(id: number, claimToken: string): Promise<WakeAckResult> {
+    return request<WakeAckResult>("POST", "/v1/wakes/ack", { id, claimToken })
+  }
+
+  async releaseWake(id: number, claimToken: string): Promise<WakeReleaseResult> {
+    return request<WakeReleaseResult>("POST", "/v1/wakes/release", { id, claimToken })
   }
 
   async createChannel(

@@ -14,6 +14,7 @@ import {
   MIN_WAIT_TIMEOUT_MS,
   RECENT_CONTEXT_MESSAGES,
   SYSTEM_NAME,
+  WAKE_CLAIM_TIMEOUT_MS,
 } from "../shared/types.ts"
 import type {
   AgentInfo,
@@ -33,8 +34,31 @@ import type {
   WaitMessage,
   WaitNotice,
   WaitResult,
+  WakeAckResult,
+  WakeClaimResult,
+  WakeInfo,
+  WakeReleaseResult,
 } from "../shared/types.ts"
 import type { AgentRow, ChannelRow, MemberWithAgentRow, MessageRow } from "./db.ts"
+
+interface WakeJoinRow {
+  wake_id: number
+  wake_created_at: number
+  alias_lower: string
+  channel_name: string
+  session_id: string
+  agent_alias: string
+  id: string
+  channel_id: string
+  seq: number
+  from_kind: string
+  from_alias: string | null
+  from_name: string
+  kind: string
+  text: string
+  reply_to: string | null
+  created_at: number
+}
 
 export class ServiceError extends Error {
   readonly status: number
@@ -149,6 +173,30 @@ export function rowToMessage(row: MessageRow): Message {
   }
   if (row.reply_to) message.replyTo = row.reply_to
   return message
+}
+
+function wakeRowToInfo(row: WakeJoinRow): WakeInfo {
+  return {
+    id: row.wake_id,
+    messageID: row.id,
+    channelID: row.channel_id,
+    channelName: row.channel_name,
+    alias: row.agent_alias,
+    sessionID: row.session_id,
+    message: rowToMessage({
+      id: row.id,
+      channel_id: row.channel_id,
+      seq: row.seq,
+      from_kind: row.from_kind,
+      from_alias: row.from_alias,
+      from_name: row.from_name,
+      kind: row.kind,
+      text: row.text,
+      reply_to: row.reply_to,
+      created_at: row.created_at,
+    }),
+    createdAt: row.wake_created_at,
+  }
 }
 
 export class ChannelService {
@@ -278,6 +326,14 @@ export class ChannelService {
   private isListening(aliasLower: string): boolean {
     for (const waiter of this.waiters.values()) {
       if (!waiter.done && waiter.aliasLower === aliasLower) return true
+    }
+    return false
+  }
+
+  private isListeningForChannel(aliasLower: string, channelID: string): boolean {
+    for (const waiter of this.waiters.values()) {
+      if (waiter.done || waiter.aliasLower !== aliasLower) continue
+      if (waiter.scope === null || waiter.scope.has(channelID)) return true
     }
     return false
   }
@@ -579,6 +635,144 @@ export class ChannelService {
     return includeAll ? infos : infos.filter((info) => info.active)
   }
 
+  heartbeat(sessionIDRaw: unknown): AgentInfo {
+    const agent = this.requireAgent(sessionIDRaw)
+    const now = this.now()
+    const wasActive = this.isAgentActive(agent, now)
+    this.touchAgent(agent.alias_lower, now)
+    const updated = this.getAgentByAlias(agent.alias_lower)!
+    const info = this.agentInfo(updated, now)
+    if (!wasActive && info.active) this.emit("agent.updated", info)
+    return info
+  }
+
+  // ---------------------------------------------------------------------------
+  // Wake queue
+  // ---------------------------------------------------------------------------
+
+  private wakeSelectSQL(where: string): string {
+    return `SELECT w.id AS wake_id, w.created_at AS wake_created_at, w.alias_lower,
+                   m.id, m.channel_id, m.seq, m.from_kind, m.from_alias, m.from_name,
+                   m.kind, m.text, m.reply_to, m.created_at,
+                   c.name AS channel_name, a.session_id AS session_id, a.alias AS agent_alias
+            FROM wakes w
+            JOIN messages m ON m.id = w.message_id
+            JOIN channels c ON c.id = w.channel_id
+            JOIN agents a ON a.alias_lower = w.alias_lower
+            WHERE ${where}`
+  }
+
+  private getWakeJoinRow(id: number): WakeJoinRow | null {
+    return (this.db.query(this.wakeSelectSQL("w.id = ?")).get(id) as WakeJoinRow | null) ?? null
+  }
+
+  listPendingWakes(): WakeInfo[] {
+    const cutoff = this.now() - WAKE_CLAIM_TIMEOUT_MS
+    const rows = this.db
+      .query(
+        `${this.wakeSelectSQL("(w.claimed_at IS NULL OR w.claimed_at < ?)")}
+         ORDER BY w.id DESC LIMIT 200`,
+      )
+      .all(cutoff) as WakeJoinRow[]
+    return rows.map(wakeRowToInfo)
+  }
+
+  private validateWakeID(raw: unknown): number {
+    if (typeof raw !== "number" || !Number.isInteger(raw) || raw <= 0) {
+      throw badRequest("invalid_request", "id must be a positive integer")
+    }
+    return raw
+  }
+
+  private validateClaimToken(raw: unknown): string {
+    if (typeof raw !== "string" || raw.length === 0) {
+      throw badRequest("invalid_request", "claimToken is required")
+    }
+    return raw
+  }
+
+  claimWake(idRaw: unknown): WakeClaimResult {
+    const id = this.validateWakeID(idRaw)
+    const now = this.now()
+    return this.db.transaction((): WakeClaimResult => {
+      const row = this.getWakeJoinRow(id)
+      if (!row) return { claimed: false }
+      const member = this.db
+        .query("SELECT 1 AS x FROM members WHERE channel_id = ? AND alias_lower = ?")
+        .get(row.channel_id, row.alias_lower) as { x: number } | null
+      if (!member || this.isListeningForChannel(row.alias_lower, row.channel_id)) {
+        this.db.query("DELETE FROM wakes WHERE id = ?").run(id)
+        return { claimed: false }
+      }
+      const state = this.db.query("SELECT claimed_at FROM wakes WHERE id = ?").get(id) as
+        | { claimed_at: number | null }
+        | null
+      if (!state) return { claimed: false }
+      if (state.claimed_at !== null && now - state.claimed_at < WAKE_CLAIM_TIMEOUT_MS) {
+        return { claimed: false }
+      }
+      const claimToken = randomUUID()
+      this.db
+        .query("UPDATE wakes SET claimed_at = ?, claim_token = ? WHERE id = ?")
+        .run(now, claimToken, id)
+      return { claimed: true, claimToken, wake: wakeRowToInfo(row) }
+    })()
+  }
+
+  ackWake(idRaw: unknown, claimTokenRaw: unknown): WakeAckResult {
+    const id = this.validateWakeID(idRaw)
+    const claimToken = this.validateClaimToken(claimTokenRaw)
+    const result = this.db.query("DELETE FROM wakes WHERE id = ? AND claim_token = ?").run(id, claimToken)
+    return { acked: result.changes > 0 }
+  }
+
+  releaseWake(idRaw: unknown, claimTokenRaw: unknown): WakeReleaseResult {
+    const id = this.validateWakeID(idRaw)
+    const claimToken = this.validateClaimToken(claimTokenRaw)
+    const result = this.db
+      .query("UPDATE wakes SET claimed_at = NULL, claim_token = NULL WHERE id = ? AND claim_token = ?")
+      .run(id, claimToken)
+    return { released: result.changes > 0 }
+  }
+
+  private clearWakesForRead(aliasLower: string, channelID: string, seq: number): void {
+    this.db
+      .query(
+        `DELETE FROM wakes
+         WHERE alias_lower = ? AND channel_id = ?
+           AND message_id IN (SELECT id FROM messages WHERE channel_id = ? AND seq <= ?)`,
+      )
+      .run(aliasLower, channelID, channelID, seq)
+  }
+
+  private enqueueWakes(message: Message, options: { excludeAliasLower?: string } = {}): number {
+    const channel = this.getChannel(message.channelID)
+    if (!channel) return 0
+    const members = this.db
+      .query(
+        `SELECT m.alias_lower, a.session_id
+         FROM members m JOIN agents a ON a.alias_lower = m.alias_lower
+         WHERE m.channel_id = ?`,
+      )
+      .all(channel.id) as Array<{ alias_lower: string; session_id: string }>
+    const senderAlias = message.from.kind === "agent" ? message.from.alias?.toLowerCase() : undefined
+    const now = this.now()
+    let enqueued = 0
+    for (const member of members) {
+      if (member.alias_lower === senderAlias) continue
+      if (member.alias_lower === options.excludeAliasLower) continue
+      if (this.isListeningForChannel(member.alias_lower, channel.id)) continue
+      const result = this.db
+        .query("INSERT OR IGNORE INTO wakes (message_id, channel_id, alias_lower, created_at) VALUES (?, ?, ?, ?)")
+        .run(message.id, channel.id, member.alias_lower, now)
+      if (result.changes > 0) enqueued += 1
+    }
+    if (enqueued > 0) {
+      this.emit("wake.pending", { channelID: channel.id, messageID: message.id, count: enqueued })
+    }
+    return enqueued
+  }
+
   // ---------------------------------------------------------------------------
   // Channel creation
   // ---------------------------------------------------------------------------
@@ -589,7 +783,6 @@ export class ChannelService {
     const seen = new Set<string>()
     if (creator.kind === "agent") seen.add(creator.agent.alias_lower)
     const result: AgentRow[] = []
-    const now = this.now()
     for (const value of raw) {
       const alias = this.validateAlias(value)
       const lower = alias.toLowerCase()
@@ -597,9 +790,6 @@ export class ChannelService {
       seen.add(lower)
       const row = this.getAgentByAlias(lower)
       if (!row) throw notFound("agent_not_found", `Agent "${alias}" is not registered`)
-      if (!this.isAgentActive(row, now)) {
-        throw conflict("agent_inactive", `Agent "${row.alias}" is not active and cannot be added`)
-      }
       result.push(row)
     }
     if (seen.size > MAX_CHANNEL_MEMBERS) {
@@ -658,7 +848,7 @@ export class ChannelService {
       }
       return createdMessage
     })
-    tx()
+    const createdMessage = tx()
 
     const channel = this.getChannel(channelID)!
     this.emit("channel.created", { channelID })
@@ -676,6 +866,9 @@ export class ChannelService {
       }
       this.notifyChannelWaiters(channelID)
     }
+    this.enqueueWakes(createdMessage, {
+      excludeAliasLower: creator.kind === "agent" ? creator.agent.alias_lower : undefined,
+    })
     return this.getSummary(channel, creator, this.now())
   }
 
@@ -835,6 +1028,7 @@ export class ChannelService {
             "UPDATE members SET last_read_seq = MAX(last_read_seq, ?) WHERE channel_id = ? AND alias_lower = ?",
           )
           .run(seq, channel.id, principal.agent.alias_lower)
+        this.clearWakesForRead(principal.agent.alias_lower, channel.id, seq)
       } else {
         this.db
           .query(
@@ -847,6 +1041,7 @@ export class ChannelService {
     const message = tx()
     this.emit("message.created", { channelID: channel.id, message })
     this.notifyChannelWaiters(channel.id)
+    this.enqueueWakes(message)
     return message
   }
 
@@ -898,9 +1093,6 @@ export class ChannelService {
       .query("SELECT 1 AS x FROM members WHERE channel_id = ? AND alias_lower = ?")
       .get(channel.id, aliasLower)
     if (existing) throw conflict("already_member", `Agent "${target.alias}" is already a member of this channel`)
-    if (!this.isAgentActive(target, now)) {
-      throw conflict("agent_inactive", `Agent "${target.alias}" is not active and cannot be added`)
-    }
     const countRow = this.db
       .query("SELECT COUNT(*) AS count FROM members WHERE channel_id = ?")
       .get(channel.id) as { count: number } | null
@@ -931,6 +1123,9 @@ export class ChannelService {
       text: `You were added to channel "${channel.name}"`,
     })
     this.notifyChannelWaiters(channel.id)
+    this.enqueueWakes(systemMessage, {
+      excludeAliasLower: actor.kind === "agent" ? actor.agent.alias_lower : undefined,
+    })
 
     const fresh = this.getChannel(channel.id)!
     const principal: Principal = actor.kind === "agent" ? { kind: "agent", agent: actor.agent } : { kind: "human" }
@@ -959,6 +1154,7 @@ export class ChannelService {
   ): Message {
     const tx = this.db.transaction((): Message => {
       this.db.query("DELETE FROM members WHERE channel_id = ? AND alias_lower = ?").run(channel.id, aliasLower)
+      this.db.query("DELETE FROM wakes WHERE channel_id = ? AND alias_lower = ?").run(channel.id, aliasLower)
       const fresh = this.getChannel(channel.id)
       if (!fresh) throw notFound("not_found", "Channel not found")
       const seq = fresh.last_seq + 1
@@ -978,6 +1174,7 @@ export class ChannelService {
       },
     )
     this.notifyChannelWaiters(channel.id)
+    this.enqueueWakes(systemMessage)
     return systemMessage
   }
 
@@ -994,6 +1191,7 @@ export class ChannelService {
 
     const tx = this.db.transaction((): Message => {
       this.db.query("DELETE FROM members WHERE channel_id = ? AND alias_lower = ?").run(channel.id, agent.alias_lower)
+      this.db.query("DELETE FROM wakes WHERE channel_id = ? AND alias_lower = ?").run(channel.id, agent.alias_lower)
       const fresh = this.getChannel(channel.id)
       if (!fresh) throw notFound("not_found", "Channel not found")
       const seq = fresh.last_seq + 1
@@ -1013,6 +1211,7 @@ export class ChannelService {
       },
     )
     this.notifyChannelWaiters(channel.id)
+    this.enqueueWakes(systemMessage)
     this.touchAgent(agent.alias_lower, now)
     return { channelID: channel.id, name: channel.name, left: true }
   }
@@ -1043,6 +1242,7 @@ export class ChannelService {
     }>
     const memberSet = new Set(memberRows.map((row) => row.alias_lower))
     this.db.transaction(() => {
+      this.db.query("DELETE FROM wakes WHERE channel_id = ?").run(channel.id)
       this.db.query("DELETE FROM human_reads WHERE channel_id = ?").run(channel.id)
       this.db.query("DELETE FROM members WHERE channel_id = ?").run(channel.id)
       this.db.query("DELETE FROM messages WHERE channel_id = ?").run(channel.id)
@@ -1126,15 +1326,21 @@ export class ChannelService {
   }
 
   private advanceAgentCursors(aliasLower: string, maxSeqByChannel: Map<string, number>): void {
+    const advanced: Array<{ channelID: string; lastReadSeq: number }> = []
     this.db.transaction(() => {
       for (const [channelID, seq] of maxSeqByChannel) {
-        this.db
+        const result = this.db
           .query(
             "UPDATE members SET last_read_seq = MAX(last_read_seq, ?) WHERE channel_id = ? AND alias_lower = ?",
           )
           .run(seq, channelID, aliasLower)
+        this.clearWakesForRead(aliasLower, channelID, seq)
+        if (result.changes > 0) advanced.push({ channelID, lastReadSeq: seq })
       }
     })()
+    for (const item of advanced) {
+      this.emit("channel.read", { ...item, aliasLower })
+    }
   }
 
   private finishWaiter(waiter: Waiter, result: WaitResult, options: { touch?: boolean } = {}): void {

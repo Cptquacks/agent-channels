@@ -1,12 +1,12 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import type { KeyEvent } from "@opentui/core"
-import type { InputRenderable } from "@opentui/core"
+import type { KeyEvent, TextareaRenderable } from "@opentui/core"
 import { DaemonApiError, DaemonClient, subscribeDaemonEvents } from "./client.ts"
 import type { AgentInfo, ChannelSummary, DaemonEvent, Message } from "./shared/types.ts"
 
 const client = new DaemonClient()
 const ROUTE_NAME = "agent-channels"
+const MAX_COMPOSER_LINES = 8
 
 type ConnectionState = "connecting" | "connected" | "reconnecting" | "error"
 type OpenCodeRoute = ReturnType<ReturnType<typeof usePlugin>["ui"]["router"]["current"]>
@@ -44,6 +44,24 @@ function truncate(value: string, length: number): string {
   return `${value.slice(0, Math.max(0, length - 1))}…`
 }
 
+interface ReadReceipt {
+  read: number
+  total: number
+}
+
+function readReceipt(message: Message, channel: ChannelSummary): ReadReceipt {
+  const senderAlias = message.from.kind === "agent" ? message.from.alias?.toLowerCase() : undefined
+  const recipients = channel.members.filter((member) => {
+    if (member.joinedAt > message.createdAt) return false
+    if (senderAlias && member.alias.toLowerCase() === senderAlias) return false
+    return true
+  })
+  return {
+    read: recipients.filter((member) => member.lastReadSeq >= message.seq).length,
+    total: recipients.length,
+  }
+}
+
 function ChatScreen() {
   const context = usePlugin()
   const theme = context.theme
@@ -53,12 +71,13 @@ function ChatScreen() {
   const [selectedID, setSelectedID] = createSignal<string>()
   const [messages, setMessages] = createSignal<Message[]>([])
   const [draft, setDraft] = createSignal("")
+  const [composerHeight, setComposerHeight] = createSignal(1)
   const [sending, setSending] = createSignal(false)
   const [connection, setConnection] = createSignal<ConnectionState>("connecting")
   const [status, setStatus] = createSignal("Starting local channels…")
   const [dialogOpen, setDialogOpen] = createSignal(false)
 
-  let input: InputRenderable | undefined
+  let input: TextareaRenderable | undefined
   let historyVersion = 0
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
   let markReadTimer: ReturnType<typeof setTimeout> | undefined
@@ -73,6 +92,32 @@ function ChatScreen() {
 
   function toastSuccess(message: string) {
     context.ui.toast.show({ title: "Agent Channels", message, variant: "success", duration: 3000 })
+  }
+
+  function syncComposerHeight() {
+    const el = input
+    if (!el) return
+    const lines = Math.max(el.virtualLineCount || 0, el.lineCount || 1)
+    setComposerHeight(Math.max(1, Math.min(MAX_COMPOSER_LINES, lines)))
+  }
+
+  function clearComposer() {
+    setDraft("")
+    if (input && input.plainText.length > 0) input.setText("")
+    setComposerHeight(1)
+    queueMicrotask(() => input?.focus())
+  }
+
+  function handleComposerChange() {
+    const el = input
+    if (!el) return
+    const value = el.plainText
+    if (value.length > 16_000) {
+      el.setText(value.slice(0, 16_000))
+      return
+    }
+    setDraft(value)
+    syncComposerHeight()
   }
 
   async function withDialog<T>(task: () => Promise<T>): Promise<T | undefined> {
@@ -99,7 +144,7 @@ function ChatScreen() {
             current.map((item) => (item.id === id ? { ...item, unread: 0 } : item)),
           )
         })
-        .catch(() => {})
+        .catch(() => { })
     }, 180)
   }
 
@@ -152,7 +197,7 @@ function ChatScreen() {
   }
 
   async function refreshAgents() {
-    const list = await client.humanListAgents(false)
+    const list = await client.humanListAgents(true)
     if (!disposed) setAgents(list)
   }
 
@@ -177,7 +222,7 @@ function ChatScreen() {
       void refreshChannels({ openSelected: false }).catch((error) => {
         if (!disposed) setStatus(errorText(error))
       })
-      void refreshAgents().catch(() => {})
+      void refreshAgents().catch(() => { })
     }, 120)
   }
 
@@ -206,7 +251,8 @@ function ChatScreen() {
     if (
       event.type === "channel.deleted" ||
       event.type === "channel.created" ||
-      event.type === "channel.updated"
+      event.type === "channel.updated" ||
+      event.type === "channel.read"
     ) {
       scheduleRefresh()
       return
@@ -216,7 +262,7 @@ function ChatScreen() {
       if (agent?.alias) {
         setAgents((current) => {
           const next = current.filter((item) => item.alias !== agent.alias)
-          if (agent.active) next.push(agent)
+          next.push(agent)
           return next.sort((left, right) => left.alias.localeCompare(right.alias))
         })
       }
@@ -240,9 +286,12 @@ function ChatScreen() {
             : item,
         ),
       )
-      if (draft() === value) setDraft("")
+      if (input?.plainText === value || draft() === value) {
+        clearComposer()
+      } else {
+        input?.focus()
+      }
       markRead({ ...channel, lastSeq: message.seq }, message.seq)
-      input?.focus()
     } catch (error) {
       setStatus(errorText(error))
       toastError(error, "Message not sent")
@@ -260,6 +309,7 @@ function ChatScreen() {
   }
 
   async function createChannelDialog() {
+    if (dialogOpen()) return
     await withDialog(async () => {
       const name = await context.ui.dialog.prompt({
         title: "New channel",
@@ -283,13 +333,15 @@ function ChatScreen() {
   }
 
   async function addMemberDialog() {
+    if (dialogOpen()) return
     const channel = selectedChannel()
     if (!channel) {
       context.ui.toast.show({ message: "Select a channel first.", variant: "warning" })
       return
     }
+    await refreshAgents().catch(() => { })
     const candidates = agents().filter(
-      (agent) => agent.active && !channel.members.some((member) => member.alias === agent.alias),
+      (agent) => !channel.members.some((member) => member.alias === agent.alias),
     )
     if (candidates.length === 0) {
       context.ui.toast.show({
@@ -303,11 +355,15 @@ function ChatScreen() {
     await withDialog(async () => {
       const alias = await context.ui.dialog.select({
         title: `Add a member to #${channel.name}`,
-        placeholder: "Search active agents…",
+        placeholder: "Search registered agents…",
         options: candidates.map((agent) => ({
           title: agent.alias,
           value: agent.alias,
-          description: agent.listening ? "listening for messages" : "active",
+          description: agent.listening
+            ? "listening for messages"
+            : agent.active
+              ? "active"
+              : "inactive — wake may fail if the session is closed",
         })),
       })
       if (!alias) return
@@ -319,6 +375,7 @@ function ChatScreen() {
   }
 
   async function removeMemberDialog() {
+    if (dialogOpen()) return
     const channel = selectedChannel()
     if (!channel) {
       context.ui.toast.show({ message: "Select a channel first.", variant: "warning" })
@@ -352,6 +409,7 @@ function ChatScreen() {
   }
 
   async function deleteChannelDialog() {
+    if (dialogOpen()) return
     const channel = selectedChannel()
     if (!channel) {
       context.ui.toast.show({ message: "Select a channel first.", variant: "warning" })
@@ -384,8 +442,8 @@ function ChatScreen() {
     if (event.name !== "escape" || dialogOpen()) return false
     event.preventDefault()
     event.stopPropagation()
-    if (draft().length > 0) {
-      setDraft("")
+    if (draft().length > 0 || (input?.plainText.length ?? 0) > 0) {
+      clearComposer()
     } else {
       leaveChat()
     }
@@ -471,21 +529,33 @@ function ChatScreen() {
         title: "Channels: New channel",
         group: "Agent Channels",
         palette: true,
-        run: () => void createChannelDialog(),
+        bind: "ctrl+n",
+        run: () => {
+          if (dialogOpen()) return
+          void createChannelDialog()
+        },
       },
       {
         id: "agent-channels.add-member",
         title: "Channels: Add member",
         group: "Agent Channels",
         palette: true,
-        run: () => void addMemberDialog(),
+        bind: "ctrl+a",
+        run: () => {
+          if (dialogOpen()) return
+          void addMemberDialog()
+        },
       },
       {
         id: "agent-channels.remove-member",
         title: "Channels: Remove member",
         group: "Agent Channels",
         palette: true,
-        run: () => void removeMemberDialog(),
+        bind: "ctrl+r",
+        run: () => {
+          if (dialogOpen()) return
+          void removeMemberDialog()
+        },
       },
       {
         id: "agent-channels.delete",
@@ -506,7 +576,12 @@ function ChatScreen() {
         run: () => void refreshAll(),
       },
     ],
-    bindings: ["agent-channels.delete"],
+    bindings: [
+      "agent-channels.new",
+      "agent-channels.add-member",
+      "agent-channels.remove-member",
+      "agent-channels.delete",
+    ],
   }))
 
   const connectionColor = () => {
@@ -523,7 +598,7 @@ function ChatScreen() {
   }
 
   const footer = () =>
-    "esc back · ctrl+↑/↓ channel · ctrl+n new · ctrl+a add · ctrl+r remove · ctrl+d delete · enter send"
+    "esc back · ctrl+↑/↓ channel · ctrl+n/a/r/d new/add/rm/del · enter send"
 
   return (
     <box
@@ -629,11 +704,11 @@ function ChatScreen() {
                       {channel.members.length === 0
                         ? "(none)"
                         : channel.members
-                            .map((member) => {
-                              const state = memberState(agentMap().get(member.alias))
-                              return `${member.alias} (${state})`
-                            })
-                            .join(", ")}
+                          .map((member) => {
+                            const state = memberState(agentMap().get(member.alias))
+                            return `${member.alias} (${state})`
+                          })
+                          .join(", ")}
                     </text>
                   </box>
 
@@ -664,6 +739,13 @@ function ChatScreen() {
                             const replyTarget = message.replyTo
                               ? messages().find((item) => item.id === message.replyTo)
                               : undefined
+                            const meta = createMemo(() => {
+                              const receipt = readReceipt(message, channelAccessor())
+                              const parts: string[] = []
+                              if (message.kind !== "system") parts.push(message.kind)
+                              if (receipt.total > 0) parts.push(`${receipt.read}/${receipt.total} read`)
+                              return parts.length > 0 ? `· ${parts.join(" · ")}` : ""
+                            })
                             return (
                               <box flexDirection="column" marginBottom={1}>
                                 <box flexDirection="row" gap={1}>
@@ -678,8 +760,7 @@ function ChatScreen() {
                                     {message.from.name}
                                   </text>
                                   <text fg={theme.text.faint} wrapMode="none" truncate>
-                                    {message.kind === "system" ? "" : `· ${message.kind}`}
-                                    {message.seq > 0 ? ` · #${message.seq}` : ""}
+                                    {meta()}
                                   </text>
                                 </box>
                                 <Show when={replyTarget}>
@@ -709,27 +790,37 @@ function ChatScreen() {
                     border={["top"]}
                     borderColor={theme.border.base}
                     paddingTop={1}
+                    padding={3}
                     marginTop={1}
                   >
-                    <box flexDirection="row" alignItems="center">
-                      <text fg={theme.text.muted}>message </text>
-                      <input
-                        ref={input}
-                        flexGrow={1}
-                        value={draft()}
-                        onInput={setDraft}
-                        onSubmit={(value) => void sendMessage(typeof value === "string" ? value : draft())}
-                        onKeyDown={handleComposerKey}
-                        focused={!dialogOpen()}
-                        placeholder={sending() ? "Sending…" : `Write in #${channel.name}…`}
-                        textColor={theme.text.base}
-                        backgroundColor={theme.background.raised.base}
-                        focusedBackgroundColor={theme.background.raised.high}
-                        cursorColor={theme.text.base}
-                        maxLength={16_000}
-                      />
-                    </box>
-                    <box flexDirection="row" justifyContent="space-between" marginTop={1}>
+                    <textarea
+                      ref={input}
+                      width="100%"
+                      height={composerHeight()}
+                      flexGrow={1}
+                      minHeight={1}
+                      maxHeight={MAX_COMPOSER_LINES}
+                      keyBindings={[
+                        { name: "return", action: "submit" },
+                        { name: "kpenter", action: "submit" },
+                        { name: "linefeed", action: "submit" },
+                        { name: "return", shift: true, action: "newline" },
+                        { name: "kpenter", shift: true, action: "newline" },
+                        { name: "linefeed", shift: true, action: "newline" },
+                      ]}
+                      onContentChange={() => handleComposerChange()}
+                      onSubmit={() => void sendMessage(input?.plainText ?? draft())}
+                      onKeyDown={handleComposerKey}
+                      onSizeChange={() => syncComposerHeight()}
+                      focused={!dialogOpen()}
+                      placeholder={sending() ? "Sending…" : `Write in #${channel.name}… (shift+enter newline)`}
+                      textColor={theme.text.base}
+                      backgroundColor={theme.background.raised.base}
+                      focusedBackgroundColor={theme.background.raised.high}
+                      cursorColor={theme.text.base}
+                      wrapMode="word"
+                    />
+                    <box flexDirection="row" justifyContent="space-between">
                       <text fg={status() ? "#f7768e" : theme.text.faint} wrapMode="none" truncate>
                         {status() || footer()}
                       </text>

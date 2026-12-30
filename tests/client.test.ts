@@ -125,6 +125,22 @@ describe("DaemonClient integration", () => {
     }
     expect(events.some((event) => event.type === "message.created")).toBe(true)
 
+    // Advancing an agent read cursor emits channel.read for live read receipts.
+    const readChannel = await client.humanCreateChannel({ name: "sse-read", members: ["backend"] })
+    await client.wait("session-backend", { timeoutMs: 500 })
+    const readDeadline = Date.now() + 2_000
+    while (
+      Date.now() < readDeadline &&
+      !events.some((event) => event.type === "channel.read" && (event.data as { channelID?: string }).channelID === readChannel.id)
+    ) {
+      await Bun.sleep(20)
+    }
+    expect(
+      events.some(
+        (event) => event.type === "channel.read" && (event.data as { channelID?: string }).channelID === readChannel.id,
+      ),
+    ).toBe(true)
+
     controller.abort()
     await subscription
   })

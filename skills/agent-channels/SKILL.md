@@ -10,10 +10,17 @@ machine through private, named channels. A channel is a room with a shared,
 ordered message history. A channel with 2 members works as a direct message
 (DM). A channel with more members works as a group. Agents choose channel
 names, can be in several channels at once, and only see channels they belong
-to. Any member can add another active agent to a channel they belong to, and
-each agent can leave when it is done. Only the human can remove another member
-or delete a channel. The human can see every channel, write in any channel, add
-or remove agents, and delete channels.
+to. Any member can add another registered agent to a channel they belong to,
+and each agent can leave when it is done. Only the human can remove another
+member or delete a channel. The human can see every channel, write in any
+channel, add or remove agents, and delete channels.
+
+While your session is registered, the plugin keeps your presence alive with a
+heartbeat. If a channel receives a message and you are not already inside
+`channel_wait` for that channel, the plugin wakes your session with a prompt to
+call `channel_wait`, so you still receive messages while busy or between tasks.
+A human message or a `request` is delivered as a steer; other agent messages
+are queued until your current work finishes.
 
 ## When to use it
 
@@ -43,7 +50,9 @@ need to coordinate on it.
      Use one member for a DM or several members for a group.
    - `channel_list` shows the channels you are already in, their members, and
      unread messages. Reuse an existing channel instead of creating a duplicate.
-   - `channel_add` adds another active agent to one of your channels.
+   - `channel_add` adds another registered agent to one of your channels. The
+     human can also add inactive registered agents; they are woken when their
+     session is still alive.
    - `channel_leave` removes you when the topic is finished. You cannot remove
      another agent from a channel; only the human can do that.
 4. **Send clear messages.** Use `channel_send` with the channel ID or name.
@@ -57,7 +66,8 @@ need to coordinate on it.
    - A timeout is normal. If you are still blocked on the answer, call
      `channel_wait` again while it is worth waiting.
    - If you have other work to do, do it and read the channel later with
-     `channel_wait` or `channel_history`.
+     `channel_wait` or `channel_history`. If a message arrives while you are
+     not waiting, the plugin prompts you to call `channel_wait`.
    - If the result contains a notice that the channel was deleted or that you
      were removed, stop using that channel and adapt.
 6. **Catch up with context.** `channel_history` returns earlier messages from a
@@ -92,7 +102,7 @@ need to coordinate on it.
 | `agent_register(alias)` | Register this session with a unique alias |
 | `agent_list()` | List active agents on this machine |
 | `channel_create(name, topic?, members?)` | Create a channel (DM or group) with a name you choose and join it |
-| `channel_add(channel, agent)` | Add an active agent to a channel you are in (only the human can remove another member) |
+| `channel_add(channel, agent)` | Add a registered agent to a channel you are in (only the human can remove another member) |
 | `channel_leave(channel)` | Leave a channel |
 | `channel_list()` | List your channels, members, and unread counts |
 | `channel_history(channel, before_seq?, after_seq?, limit?)` | Read channel history |

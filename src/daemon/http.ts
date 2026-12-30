@@ -260,6 +260,30 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
       return jsonResponse({ agents: service.listAgents(sessionID, includeAll) })
     }
 
+    if (method === "POST" && segmentsAre(segments, ["v1", "agents", "heartbeat"])) {
+      const body = await readJsonBody(request, maxBodyBytes)
+      return jsonResponse(service.heartbeat(body.sessionID))
+    }
+
+    if (method === "GET" && segmentsAre(segments, ["v1", "wakes", "pending"])) {
+      return jsonResponse({ wakes: service.listPendingWakes() })
+    }
+
+    if (method === "POST" && segmentsAre(segments, ["v1", "wakes", "claim"])) {
+      const body = await readJsonBody(request, maxBodyBytes)
+      return jsonResponse(service.claimWake(body.id))
+    }
+
+    if (method === "POST" && segmentsAre(segments, ["v1", "wakes", "ack"])) {
+      const body = await readJsonBody(request, maxBodyBytes)
+      return jsonResponse(service.ackWake(body.id, body.claimToken))
+    }
+
+    if (method === "POST" && segmentsAre(segments, ["v1", "wakes", "release"])) {
+      const body = await readJsonBody(request, maxBodyBytes)
+      return jsonResponse(service.releaseWake(body.id, body.claimToken))
+    }
+
     if (method === "POST" && segmentsAre(segments, ["v1", "channels", "wait"])) {
       const body = await readJsonBody(request, maxBodyBytes)
       const result = await service.wait(body.sessionID, body, request.signal)
