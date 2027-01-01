@@ -71,7 +71,6 @@ function ChatScreen() {
   const [selectedID, setSelectedID] = createSignal<string>()
   const [messages, setMessages] = createSignal<Message[]>([])
   const [draft, setDraft] = createSignal("")
-  const [composerHeight, setComposerHeight] = createSignal(1)
   const [sending, setSending] = createSignal(false)
   const [connection, setConnection] = createSignal<ConnectionState>("connecting")
   const [status, setStatus] = createSignal("Starting local channels…")
@@ -94,17 +93,9 @@ function ChatScreen() {
     context.ui.toast.show({ title: "Agent Channels", message, variant: "success", duration: 3000 })
   }
 
-  function syncComposerHeight() {
-    const el = input
-    if (!el) return
-    const lines = Math.max(el.virtualLineCount || 0, el.lineCount || 1)
-    setComposerHeight(Math.max(1, Math.min(MAX_COMPOSER_LINES, lines)))
-  }
-
   function clearComposer() {
     setDraft("")
     if (input && input.plainText.length > 0) input.setText("")
-    setComposerHeight(1)
     queueMicrotask(() => input?.focus())
   }
 
@@ -117,7 +108,6 @@ function ChatScreen() {
       return
     }
     setDraft(value)
-    syncComposerHeight()
   }
 
   async function withDialog<T>(task: () => Promise<T>): Promise<T | undefined> {
@@ -730,8 +720,9 @@ function ChatScreen() {
 
                   <scrollbox
                     flexGrow={1}
+                    flexShrink={1}
+                    minHeight={0}
                     width="100%"
-                    maxHeight="100%"
                     scrollY
                     stickyScroll
                     stickyStart="bottom"
@@ -804,18 +795,19 @@ function ChatScreen() {
 
                   <box
                     flexDirection="column"
-                    flexGrow={1}
+                    flexShrink={0}
                     border={["top"]}
                     maxWidth="100%"
                     borderColor={theme.border.base}
-                    padding={1}
+                    paddingX={1}
                     overflow="scroll"
                   >
                     <textarea
                       ref={input}
+                      width="100%"
                       maxWidth="100%"
                       padding={1}
-                      height={composerHeight()}
+                      height="auto"
                       minHeight={1}
                       maxHeight={MAX_COMPOSER_LINES}
                       keyBindings={[
@@ -829,7 +821,6 @@ function ChatScreen() {
                       onContentChange={() => handleComposerChange()}
                       onSubmit={() => void sendMessage(input?.plainText ?? draft())}
                       onKeyDown={handleComposerKey}
-                      onSizeChange={() => syncComposerHeight()}
                       focused={!dialogOpen()}
                       placeholder={sending() ? "Sending…" : `Write in ${channel.name}… (shift+enter newline)`}
                       textColor={theme.text.base}
