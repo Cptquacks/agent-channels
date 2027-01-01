@@ -658,7 +658,7 @@ function ChatScreen() {
           </box>
         </box>
 
-        <box flexGrow={1} flexDirection="column" paddingLeft={1} minWidth={0} minHeight={0}>
+        <box flexGrow={1} flexDirection="column" paddingLeft={0} minWidth={0} minHeight={0}>
           <Show
             when={selectedChannel()}
             fallback={
@@ -682,44 +682,61 @@ function ChatScreen() {
               return (
                 <>
                   <box
-                    flexDirection="column"
+                    flexDirection="row"
                     border={["bottom"]}
                     borderColor={theme.border.base}
-                    paddingBottom={1}
-                    marginBottom={1}
+                    padding={1}
+                    paddingY={0.5}
                   >
-                    <box flexDirection="row" justifyContent="space-between">
+                    <box flexDirection="row" justifyContent="center">
                       <text fg={theme.text.base} wrapMode="none" truncate>
-                        # {channel.name}
+                        {channel.name} <br />
                       </text>
-                      <text fg={theme.text.faint}>{channel.id}</text>
+                      <text fg={theme.text.faint}>
+                        #{channel.id} <br />
+                      </text>
                     </box>
-                    <Show when={channel.topic}>
+                    {/*<Show when={channel.topic}>
                       <text fg={theme.text.muted} wrapMode="word">
                         {channel.topic}
+                        <br />
                       </text>
-                    </Show>
-                    <text fg={theme.text.faint} wrapMode="word">
-                      members:{" "}
-                      {channel.members.length === 0
+                    </Show>*/}
+                    <box>
+                      <text
+                        fg={
+                          channel.members.length === 0
+                            ? theme.text.base
+                            : theme.text.faint
+                        }
+                        wrapMode="none"
+                      >
+                        {
+                          channel.members.length === 0
+                            ? "ctrl+a to add your first agents"
+                            : `members: ${channel.members.length}`
+                        }
+                        {/*channel.members.length === 0
                         ? "(none)"
                         : channel.members
                           .map((member) => {
                             const state = memberState(agentMap().get(member.alias))
                             return `${member.alias} (${state})`
                           })
-                          .join(", ")}
-                    </text>
+                          .join(", ")*/}
+                      </text>
+                    </box>
                   </box>
 
                   <scrollbox
                     flexGrow={1}
                     width="100%"
-                    maxHeight={"100%"}
+                    maxHeight="100%"
                     scrollY
                     stickyScroll
                     stickyStart="bottom"
                     focused={false}
+                    padding={1}
                   >
                     <box flexDirection="column">
                       <Show
@@ -787,16 +804,18 @@ function ChatScreen() {
 
                   <box
                     flexDirection="column"
+                    flexGrow={1}
                     border={["top"]}
+                    maxWidth="100%"
                     borderColor={theme.border.base}
                     padding={1}
                     overflow="scroll"
                   >
                     <textarea
                       ref={input}
-                      width="100%"
+                      maxWidth="100%"
+                      padding={1}
                       height={composerHeight()}
-                      flexGrow={1}
                       minHeight={1}
                       maxHeight={MAX_COMPOSER_LINES}
                       keyBindings={[
@@ -812,7 +831,7 @@ function ChatScreen() {
                       onKeyDown={handleComposerKey}
                       onSizeChange={() => syncComposerHeight()}
                       focused={!dialogOpen()}
-                      placeholder={sending() ? "Sending…" : `Write in #${channel.name}… (shift+enter newline)`}
+                      placeholder={sending() ? "Sending…" : `Write in ${channel.name}… (shift+enter newline)`}
                       textColor={theme.text.base}
                       backgroundColor={theme.background.raised.base}
                       focusedBackgroundColor={theme.background.raised.high}
