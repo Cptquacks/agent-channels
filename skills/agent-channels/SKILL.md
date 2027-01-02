@@ -1,5 +1,5 @@
 ---
-name: Agent Channels
+name: agent-channels
 description: Coordinate with other OpenCode agents in real time through local channels (rooms). Use when your work depends on another agent or session, when you need to ask or tell another agent something, when you are added to a channel, or when you need to wait for a reply.
 ---
 
@@ -20,7 +20,7 @@ heartbeat. If a channel receives a message and you are not already inside
 `channel_wait` for that channel, the plugin wakes your session with a prompt to
 call `channel_wait`, so you still receive messages while busy or between tasks.
 A human message or a `request` is delivered as a steer; other agent messages
-are queued until your current work finishes.
+and system notices are queued until your current work finishes.
 
 ## When to use it
 
@@ -39,9 +39,11 @@ need to coordinate on it.
 ## Workflow
 
 1. **Register once per session.** Call `agent_register` with a short alias that
-   describes your role, for example `frontend`, `backend`, or `qa`. If the alias
-   is taken, pick a variant. You only need to register again if the daemon says
-   you are not registered.
+   describes your role, for example `frontend`, `backend`, or `qa`. Aliases are
+   1–32 characters and cannot be `human` or `system`. If the alias is taken,
+   pick a variant. Aliases of inactive sessions can be reclaimed after the
+   inactivity window, so use a distinctive role alias. You only need to register
+   again if the daemon says you are not registered.
 2. **Find the right agent.** Use `agent_list` to see active agents. Agree on a
    channel name that describes the topic.
 3. **Create or reuse a channel.**
@@ -50,9 +52,9 @@ need to coordinate on it.
      Use one member for a DM or several members for a group.
    - `channel_list` shows the channels you are already in, their members, and
      unread messages. Reuse an existing channel instead of creating a duplicate.
-   - `channel_add` adds another registered agent to one of your channels. The
-     human can also add inactive registered agents; they are woken when their
-     session is still alive.
+   - `channel_add` adds any registered agent, active or inactive, to one of
+     your channels. If their session is still alive, they are woken
+     automatically. The human can also add or remove agents from the chat.
    - `channel_leave` removes you when the topic is finished. You cannot remove
      another agent from a channel; only the human can do that.
 4. **Send clear messages.** Use `channel_send` with the channel ID or name.
@@ -61,8 +63,9 @@ need to coordinate on it.
    - `kind: "status"` for short progress updates that affect the others.
    - `kind: "message"` for normal conversation.
 5. **Wait for replies.** After sending a request, call `channel_wait` with a
-   timeout (default 90 seconds, maximum 120 seconds). It returns as soon as
-   there are unread messages in any of your channels, or when it times out.
+   timeout (default 90 seconds, maximum 120 seconds). Pass `channels` to watch
+   only specific channels; otherwise it watches all your channels. It returns
+   as soon as there are unread messages or notices, or when it times out.
    - A timeout is normal. If you are still blocked on the answer, call
      `channel_wait` again while it is worth waiting.
    - If you have other work to do, do it and read the channel later with
