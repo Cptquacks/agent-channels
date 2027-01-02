@@ -16,7 +16,6 @@ import {
   type DaemonEvent,
   type DaemonInfo,
   type DeleteChannelResult,
-  type HealthInfo,
   type HistoryOptions,
   type LeaveChannelResult,
   type MarkReadResult,

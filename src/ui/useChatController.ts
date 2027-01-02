@@ -37,7 +37,6 @@ export function useChatController() {
   let disposed = false
 
   const selectedChannel = createMemo(() => channels().find((channel) => channel.id === selectedID()))
-  const agentMap = createMemo(() => new Map(agents().map((agent) => [agent.alias, agent])))
 
   function setInput(element: TextareaRenderable | undefined) {
     input = element
@@ -537,30 +536,17 @@ export function useChatController() {
   return {
     theme,
     channels,
-    agents,
     selectedID,
     messages,
     draft,
-    sending,
     connection,
     status,
     dialogOpen,
     selectedChannel,
-    agentMap,
     setInput,
-    clearComposer,
     handleComposerChange,
     openChannel,
-    upsertMessage,
-    refreshAll,
     sendMessage,
-    moveChannel,
-    createChannelDialog,
-    addMemberDialog,
-    removeMemberDialog,
-    deleteChannelDialog,
-    leaveChat,
-    handleEscape,
     handleComposerKey,
     handleScreenKey,
     footer,

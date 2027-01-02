@@ -96,7 +96,7 @@ describe("long-poll wait", () => {
     await d.register("s2", "Bob")
     const a = await d.createChannel("s1", "A", { members: ["bob"] })
     const b = await d.createChannel("s1", "B", { members: ["bob"] })
-    const c = await d.createChannel("s1", "C")
+    await d.createChannel("s1", "C")
     await d.wait("s2", { timeoutMs: 300 }) // drain
 
     // Message in an unrelated channel does not wake a scoped wait.
@@ -295,7 +295,7 @@ describe("long-poll wait", () => {
     const base = await d.createChannel("s1", "Base")
     await d.send("s1", base.id, "ctx1") // seq 2
     await d.send("s1", base.id, "ctx2") // seq 3
-    const other = await d.createChannel("s1", "Other", { members: ["bob"] })
+    await d.createChannel("s1", "Other", { members: ["bob"] })
     await d.wait("s2", { timeoutMs: 300 }) // drain Other's creation message
 
     // Scoped waiter on Other is not woken by being added to Base.

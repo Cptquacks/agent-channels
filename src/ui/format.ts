@@ -1,6 +1,6 @@
 import type { usePlugin } from "@opencode/plugin/tui"
 import { DaemonApiError } from "../client.ts"
-import type { AgentInfo, ChannelSummary, Message } from "../shared/types.ts"
+import type { ChannelSummary, Message } from "../shared/types.ts"
 
 export type ConnectionState = "connecting" | "connected" | "reconnecting" | "error"
 export type TuiTheme = ReturnType<typeof usePlugin>["theme"]
@@ -28,12 +28,6 @@ export function clock(timestamp: number): string {
 export function errorText(error: unknown): string {
   if (error instanceof DaemonApiError) return `${error.message} (${error.code})`
   return error instanceof Error ? error.message : String(error)
-}
-
-export function memberState(agent: AgentInfo | undefined): string {
-  if (!agent) return "inactive"
-  if (agent.listening) return "listening"
-  return agent.active ? "active" : "inactive"
 }
 
 export function truncate(value: string, length: number): string {

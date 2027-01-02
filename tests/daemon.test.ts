@@ -3,8 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { startDaemon } from "../src/daemon/main.ts"
-import type { AgentInfo, ChannelSummary, Message } from "../src/shared/types.ts"
-import { cleanupDaemons, expectError, launchDaemon, sleep, waitFor } from "./daemon-helpers.ts"
+import type { Message } from "../src/shared/types.ts"
+import { cleanupDaemons, expectError, launchDaemon, sleep } from "./daemon-helpers.ts"
 
 afterEach(async () => {
   await cleanupDaemons()

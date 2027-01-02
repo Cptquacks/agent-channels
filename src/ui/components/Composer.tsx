@@ -6,7 +6,6 @@ export interface ComposerProps {
   theme: TuiTheme
   channelName: string
   draft: string
-  sending: boolean
   dialogOpen: boolean
   status: string
   connection: ConnectionState
@@ -53,7 +52,7 @@ export function Composer(props: ComposerProps) {
         onSubmit={() => props.onSubmit(localInput?.plainText ?? props.draft)}
         onKeyDown={props.onKeyDown}
         focused={!props.dialogOpen}
-        placeholder={props.sending ? "Sending…" : `Write in ${props.channelName}… (shift+enter newline)`}
+        placeholder={`Write in ${props.channelName}… (shift+enter newline)`}
         textColor={props.theme.text.base}
         backgroundColor={props.theme.background.raised.base}
         focusedBackgroundColor={props.theme.background.raised.high}

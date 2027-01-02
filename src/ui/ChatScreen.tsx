@@ -46,7 +46,6 @@ export default function ChatScreen() {
                     theme={theme}
                     channelName={channelAccessor().name}
                     draft={controller.draft()}
-                    sending={controller.sending()}
                     dialogOpen={controller.dialogOpen()}
                     status={controller.status()}
                     connection={controller.connection()}
