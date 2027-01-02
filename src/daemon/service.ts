@@ -219,6 +219,18 @@ export class ChannelService {
     return Date.now()
   }
 
+  /** Number of active long-poll waiters, optionally filtered by alias. */
+  waiterCount(alias?: string): number {
+    const aliasLower = alias?.toLowerCase()
+    let count = 0
+    for (const waiter of this.waiters.values()) {
+      if (waiter.done) continue
+      if (aliasLower !== undefined && waiter.aliasLower !== aliasLower) continue
+      count += 1
+    }
+    return count
+  }
+
   subscribe(listener: (event: DaemonEvent) => void): () => void {
     this.listeners.add(listener)
     return () => {

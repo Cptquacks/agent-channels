@@ -28,6 +28,8 @@ export interface StartDaemonOptions {
   maxWaitMs?: number
   defaultWaitMs?: number
   idleHeartbeatMs?: number
+  /** Internal hook invoked after an owned daemon starts, used to observe waiters in tests. */
+  onService?: (service: ChannelService) => void
 }
 
 export interface DaemonHandle {
@@ -303,6 +305,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
   if (owned) {
     process.on("SIGINT", onSignal)
     process.on("SIGTERM", onSignal)
+    options.onService?.(runningService)
   }
 
   return { info: ownInfo, owned, stop }

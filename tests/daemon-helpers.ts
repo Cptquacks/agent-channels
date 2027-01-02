@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { startDaemon } from "../src/daemon/main.ts"
 import type { DaemonHandle, StartDaemonOptions } from "../src/daemon/main.ts"
+import type { ChannelService } from "../src/daemon/service.ts"
 import type {
   AgentInfo,
   ChannelDetail,
@@ -43,29 +44,37 @@ export async function waitFor(predicate: () => boolean | Promise<boolean>, timeo
 const activeDaemons: TestDaemon[] = []
 
 export async function cleanupDaemons(): Promise<void> {
+  let firstError: unknown
   while (activeDaemons.length > 0) {
     const daemon = activeDaemons.pop()!
-    await daemon.close()
+    try {
+      await daemon.close()
+    } catch (error) {
+      firstError ??= error
+    }
   }
+  if (firstError) throw firstError
 }
 
 export class TestDaemon {
   readonly info: DaemonInfo
   readonly home: string
   readonly handle: DaemonHandle
+  readonly service?: ChannelService
   private closed = false
 
-  constructor(handle: DaemonHandle, home: string) {
+  constructor(handle: DaemonHandle, home: string, service?: ChannelService) {
     this.handle = handle
     this.info = handle.info
     this.home = home
+    this.service = service
   }
 
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
     await this.handle.stop()
-    rmSync(this.home, { recursive: true, force: true })
+    if (this.handle.owned) rmSync(this.home, { recursive: true, force: true })
   }
 
   async fetchRaw(
@@ -278,13 +287,14 @@ export class TestDaemon {
   // -------------------------------------------------------------------------
 
   async backdateAlias(alias: string, ageMs: number): Promise<void> {
-    const db = new Database(join(this.home, "channels.db"))
-    try {
-      db.exec("PRAGMA busy_timeout = 5000;")
-      db.query("UPDATE agents SET last_seen = ? WHERE alias_lower = ?").run(Date.now() - ageMs, alias.toLowerCase())
-    } finally {
-      db.close()
-    }
+    this.queryDb((db) => {
+      const result = db
+        .query("UPDATE agents SET last_seen = ? WHERE alias_lower = ?")
+        .run(Date.now() - ageMs, alias.toLowerCase())
+      if (result.changes !== 1) {
+        throw new Error(`backdateAlias: expected 1 row for "${alias}", updated ${result.changes}`)
+      }
+    })
   }
 
   queryDb<T>(fn: (db: Database) => T): T {
@@ -317,6 +327,16 @@ export class TestDaemon {
       `${alias} listening=${expected}`,
     )
   }
+
+  async waitWaiters(alias: string, count: number, timeoutMs = 2000): Promise<void> {
+    if (!this.service) throw new Error("waitWaiters requires an owned in-process daemon service")
+    await waitFor(() => this.service!.waiterCount(alias) === count, timeoutMs, `${alias} waiters=${count}`)
+  }
+
+  waitersCount(alias?: string): number {
+    if (!this.service) throw new Error("waitersCount requires an owned in-process daemon service")
+    return this.service.waiterCount(alias)
+  }
 }
 
 export async function launchDaemon(
@@ -324,6 +344,7 @@ export async function launchDaemon(
   existingHome?: string,
 ): Promise<TestDaemon> {
   const home = existingHome ?? mkdtempSync(join(tmpdir(), "agent-channels-test-"))
+  let service: ChannelService | undefined
   const handle = await startDaemon({
     home,
     minWaitMs: 10,
@@ -331,8 +352,12 @@ export async function launchDaemon(
     defaultWaitMs: 300,
     idleHeartbeatMs: 60,
     ...overrides,
+    onService: (value) => {
+      service = value
+      overrides.onService?.(value)
+    },
   })
-  const daemon = new TestDaemon(handle, home)
+  const daemon = new TestDaemon(handle, home, service)
   activeDaemons.push(daemon)
   return daemon
 }

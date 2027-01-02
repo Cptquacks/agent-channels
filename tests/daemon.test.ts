@@ -65,8 +65,6 @@ describe("daemon lifecycle", () => {
     const info = JSON.parse(readFileSync(daemonPath, "utf8"))
     expect(info).toEqual(d.info)
     expect(info.url).toBe(`http://127.0.0.1:${info.port}`)
-    expect(info.url.startsWith("http://127.0.0.1:")).toBe(true)
-    expect(info.url).toBe(d.info.url)
     expect(info.token).toMatch(/^[0-9a-f]{64}$/)
     expect(info.version).toBe("0.1.0")
     expect(info.pid).toBe(process.pid)
@@ -275,6 +273,11 @@ describe("channel creation and initial members", () => {
     const deduped = await d.createChannel("s1", "Dedupe", { members: ["Bob", "bob", "alice", "BOB"] })
     expect(deduped.members.map((m) => m.alias)).toEqual(["Alice", "Bob"])
 
+    // Boundary lengths are accepted while one past the limit is rejected.
+    const boundary = await d.createChannel("s1", "n".repeat(80), { topic: "t".repeat(280) })
+    expect(boundary.name).toHaveLength(80)
+    expect(boundary.topic).toHaveLength(280)
+
     // Validation.
     expectError(await d.fetchRaw("POST", "/v1/channels", { sessionID: "s1", name: "   " }), 400, "invalid_channel_name")
     expectError(await d.fetchRaw("POST", "/v1/channels", { sessionID: "s1", name: "x".repeat(81) }), 400, "invalid_channel_name")
@@ -455,10 +458,27 @@ describe("membership management", () => {
     const addedInactive = await d.addMember("s1", room.id, "Dana")
     expect(addedInactive.added).toBe("Dana")
     expect(addedInactive.channel.members.map((m) => m.alias)).toEqual(["Alice", "Bob", "Dana"])
-    // Re-touching Charlie makes him active again.
-    await d.register("s3", "Charlie")
+    expect(addedInactive.channel.members.find((m) => m.alias === "Dana")).toMatchObject({
+      alias: "Dana",
+      active: false,
+      listening: false,
+      lastReadSeq: 0,
+    })
+    // Re-registering the same session after the alias TTL reactivates Charlie.
+    await d.backdateAlias("Charlie", 11 * 60_000)
+    const charlieInactive = (await d.listAgents("s1", true)).find((a) => a.alias === "Charlie")!
+    expect(charlieInactive.active).toBe(false)
+    const reactivated = await d.register("s3", "Charlie")
+    expect(reactivated.active).toBe(true)
+    expect(reactivated.lastSeen).toBeGreaterThan(charlieInactive.lastSeen)
     const addedByBob = await d.addMember("s2", room.id, "Charlie")
     expect(addedByBob.added).toBe("Charlie")
+    expect(addedByBob.channel.members.find((m) => m.alias === "Charlie")).toMatchObject({
+      alias: "Charlie",
+      active: true,
+      listening: false,
+      lastReadSeq: 0,
+    })
     const charlieHistory = await d.history("s3", room.id)
     expect(charlieHistory.messages.at(-1)).toMatchObject({ text: "Bob added Charlie", kind: "system", seq: 9 })
 
@@ -511,36 +531,23 @@ describe("messages and history", () => {
       "not_found",
     )
 
-    const badBodies: Array<Record<string, unknown>> = [
-      { sessionID: "s1", text: "" },
-      { sessionID: "s1", text: "   \n\t " },
-      { sessionID: "s1", text: 123 },
-      { sessionID: "s1", text: "x".repeat(16001) },
-      { sessionID: "s1", text: "hi", kind: "system" },
-      { sessionID: "s1", text: "hi", kind: "bogus" },
-      { sessionID: "s1", text: "hi", kind: 7 },
-      { sessionID: "s1", text: "hi", replyTo: "missing-id" },
-      { sessionID: "s1", text: "hi", replyTo: otherMsg.id },
+    const badBodies: Array<{ body: Record<string, unknown>; code: string }> = [
+      { body: { sessionID: "s1", text: "" }, code: "invalid_message" },
+      { body: { sessionID: "s1", text: "   \n\t " }, code: "invalid_message" },
+      { body: { sessionID: "s1", text: 123 }, code: "invalid_message" },
+      { body: { sessionID: "s1", text: "x".repeat(16001) }, code: "invalid_message" },
+      { body: { text: "hi" }, code: "invalid_request" },
+      { body: { sessionID: "s1", text: "hi", kind: "system" }, code: "invalid_kind" },
+      { body: { sessionID: "s1", text: "hi", kind: "bogus" }, code: "invalid_kind" },
+      { body: { sessionID: "s1", text: "hi", kind: 7 }, code: "invalid_kind" },
+      { body: { sessionID: "s1", text: "hi", replyTo: "missing-id" }, code: "invalid_reply_to" },
+      { body: { sessionID: "s1", text: "hi", replyTo: "" }, code: "invalid_reply_to" },
+      { body: { sessionID: "s1", text: "hi", replyTo: 123 }, code: "invalid_reply_to" },
+      { body: { sessionID: "s1", text: "hi", replyTo: otherMsg.id }, code: "invalid_reply_to" },
     ]
-    for (const body of badBodies) {
-      const res = await d.fetchRaw("POST", `/v1/channels/${ch.id}/messages`, body)
-      expect(res.status).toBe(400)
+    for (const { body, code } of badBodies) {
+      expectError(await d.fetchRaw("POST", `/v1/channels/${ch.id}/messages`, body), 400, code)
     }
-    expectError(
-      await d.fetchRaw("POST", `/v1/channels/${ch.id}/messages`, { sessionID: "s1", text: "hi", kind: "system" }),
-      400,
-      "invalid_kind",
-    )
-    expectError(
-      await d.fetchRaw("POST", `/v1/channels/${ch.id}/messages`, { sessionID: "s1", text: "hi", replyTo: "missing-id" }),
-      400,
-      "invalid_reply_to",
-    )
-    expectError(
-      await d.fetchRaw("POST", `/v1/channels/${ch.id}/messages`, { sessionID: "s1", text: "x".repeat(16001) }),
-      400,
-      "invalid_message",
-    )
 
     const trimmed = await d.send("s1", ch.id, "  hello  ")
     expect(trimmed.text).toBe("hello")
@@ -642,6 +649,33 @@ describe("messages and history", () => {
     expect((await d.humanList())[0]!.unread).toBe(13)
   })
 
+  test("enforces the default 50 and maximum 200 history limits", async () => {
+    const d = await launchDaemon()
+    await d.register("s1", "Alice")
+    const ch = await d.createChannel("s1", "Big History")
+    const total = 201 // seq 1 creation + 200 messages
+    for (let i = 1; i <= total - 1; i++) await d.send("s1", ch.id, `m${i}`)
+    expect((await d.history("s1", ch.id, { limit: 1 })).channel.lastSeq).toBe(total)
+
+    const defaultPage = await d.history("s1", ch.id)
+    expect(defaultPage.messages).toHaveLength(50)
+    expect(defaultPage.hasMore).toBe(true)
+    expect(seqs(defaultPage.messages)).toEqual(Array.from({ length: 50 }, (_, i) => total - 49 + i))
+    expect(defaultPage.messages.at(-1)!.seq).toBe(total)
+
+    const explicitDefault = await d.history("s1", ch.id, { limit: 50 })
+    expect(seqs(explicitDefault.messages)).toEqual(seqs(defaultPage.messages))
+    expect(explicitDefault.hasMore).toBe(true)
+
+    const maxPage = await d.history("s1", ch.id, { limit: 500 })
+    expect(maxPage.messages).toHaveLength(200)
+    expect(maxPage.hasMore).toBe(true)
+    expect(seqs(maxPage.messages)).toEqual(Array.from({ length: 200 }, (_, i) => total - 199 + i))
+    expect(maxPage.messages[0]!.seq).toBe(2)
+    expect(maxPage.messages.at(-1)!.seq).toBe(total)
+    expect((await d.history("s1", ch.id, { limit: 200 })).messages).toHaveLength(200)
+  })
+
   test("channel listings are sorted by most recent activity", async () => {
     const d = await launchDaemon()
     await d.register("s1", "Alice")
@@ -682,15 +716,25 @@ describe("agent listing", () => {
     expect(bob.listening).toBe(false)
     for (const agent of all) expect(agent).not.toHaveProperty("sessionID")
 
-    // Any successful agent request refreshes lastSeen.
-    const before = (await d.listAgents("s1", true)).find((a) => a.alias === "Alice")!.lastSeen
+    // Read lastSeen directly so the assertion measures listChannels, not listAgents touching Alice itself.
+    const lastSeenOf = (aliasLower: string) =>
+      d.queryDb(
+        (db) =>
+          (db.query("SELECT last_seen FROM agents WHERE alias_lower = ?").get(aliasLower) as { last_seen: number })
+            .last_seen,
+      )
     await sleep(5)
+    const aliceBefore = lastSeenOf("alice")
+    const bobBefore = lastSeenOf("bob")
     await d.listChannels("s1")
-    const after = (await d.listAgents("s1", true)).find((a) => a.alias === "Alice")!.lastSeen
-    expect(after).toBeGreaterThan(before)
+    const aliceAfter = lastSeenOf("alice")
+    const bobAfter = lastSeenOf("bob")
+    expect(aliceAfter).toBeGreaterThan(aliceBefore)
+    expect(bobAfter).toBe(bobBefore)
 
-    // Unregistered session listing agents.
+    // Unregistered session listing agents and missing sessionID.
     expectError(await d.fetchRaw("GET", "/v1/agents?sessionID=ghost"), 404, "not_registered")
+    expectError(await d.fetchRaw("GET", "/v1/agents"), 400, "invalid_request")
   })
 })
 
@@ -800,12 +844,11 @@ describe("human administration", () => {
 
     expect((await d.humanList()).map((c) => c.id)).toEqual([solo.id])
     expect(await d.listChannels("s2")).toEqual([])
-    expectError(await d.fetchRaw("GET", `/v1/channels/${general.id}/messages?sessionID=s1`), 404, "not_found")
+    // Bob was still a member when the channel was deleted, so his 404s prove deletion revoked access.
     expectError(await d.fetchRaw("GET", `/v1/channels/${general.id}/messages?sessionID=s2`), 404, "not_found")
     expectError(await d.fetchRaw("GET", `/v1/human/channels/${general.id}/messages`), 404, "not_found")
     expectError(await d.fetchRaw("POST", `/v1/human/channels/${general.id}/messages`, { text: "x" }), 404, "not_found")
     expectError(await d.fetchRaw("DELETE", `/v1/human/channels/${general.id}`), 404, "not_found")
-    expectError(await d.fetchRaw("GET", `/v1/channels/${general.id}/messages?sessionID=s2`), 404, "not_found")
 
     const counts = d.queryDb((db) => ({
       channels: (db.query("SELECT COUNT(*) AS n FROM channels WHERE id = ?").get(general.id) as { n: number }).n,
@@ -831,6 +874,8 @@ describe("human administration", () => {
     )
     const big = await d.humanCreate("Big", { members: aliases.slice(0, 32) })
     expect(big.members).toHaveLength(32)
+    expect(big.members.map((m) => m.alias)).toEqual(aliases.slice(0, 32))
+    expect(big.members.every((m) => m.active && !m.listening && m.lastReadSeq === 0)).toBe(true)
     expectError(
       await d.fetchRaw("POST", `/v1/human/channels/${big.id}/members`, { alias: aliases[32] }),
       400,

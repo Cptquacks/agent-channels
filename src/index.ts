@@ -483,16 +483,34 @@ export default Plugin.define({
     let drainWakesAgain = false
     let wakeRetryTimer: ReturnType<typeof setTimeout> | undefined
     let wakeRetryDelayMs = 2_000
+    const wakeRetryDeadlines = new Map<number, number>()
 
-    function scheduleWakeRetry(): void {
+    function scheduleWakeRetryTimer(): void {
       if (wakeAbort.signal.aborted || wakeRetryTimer) return
+      let earliest = Infinity
+      for (const deadline of wakeRetryDeadlines.values()) {
+        if (deadline < earliest) earliest = deadline
+      }
+      if (!Number.isFinite(earliest)) return
       wakeRetryTimer = setTimeout(() => {
         wakeRetryTimer = undefined
+        const now = Date.now()
+        for (const [id, deadline] of wakeRetryDeadlines) {
+          if (deadline <= now) wakeRetryDeadlines.delete(id)
+        }
+        scheduleWakeRetryTimer()
         void drainPendingWakes()
-      }, wakeRetryDelayMs)
+      }, Math.max(0, earliest - Date.now()))
       const timer = wakeRetryTimer as unknown as { unref?: () => void }
       if (typeof timer.unref === "function") timer.unref()
+    }
+
+    function scheduleWakeRetry(failedWakeIDs: number[]): void {
+      if (wakeAbort.signal.aborted) return
+      const retryAt = Date.now() + wakeRetryDelayMs
+      for (const id of failedWakeIDs) wakeRetryDeadlines.set(id, retryAt)
       wakeRetryDelayMs = Math.min(60_000, wakeRetryDelayMs * 2)
+      scheduleWakeRetryTimer()
     }
 
     async function drainPendingWakes(): Promise<void> {
@@ -513,7 +531,13 @@ export default Plugin.define({
             break
           }
           const bySession = new Map<string, WakeInfo[]>()
+          const now = Date.now()
           for (const wake of pending) {
+            const retryAt = wakeRetryDeadlines.get(wake.id)
+            if (retryAt !== undefined) {
+              if (retryAt > now) continue
+              wakeRetryDeadlines.delete(wake.id)
+            }
             const list = bySession.get(wake.sessionID)
             if (list) list.push(wake)
             else bySession.set(wake.sessionID, [wake])
@@ -546,10 +570,10 @@ export default Plugin.define({
               ackedAny = true
               wakeRetryDelayMs = 2_000
             } catch (error) {
+              scheduleWakeRetry(claimed.map((item) => item.wake.id))
               await Promise.all(
                 claimed.map((item) => client.releaseWake(item.wake.id, item.claimToken).catch(() => {})),
               )
-              scheduleWakeRetry()
               console.warn(
                 `[agent-channels] could not wake session ${sessionID}: ${
                   error instanceof Error ? error.message : String(error)
@@ -580,6 +604,7 @@ export default Plugin.define({
     return async () => {
       wakeAbort.abort()
       if (wakeRetryTimer) clearTimeout(wakeRetryTimer)
+      wakeRetryDeadlines.clear()
       clearInterval(heartbeatTimer)
       await wakeSubscription.catch(() => {})
       await skills?.dispose().catch(() => {})

@@ -1,9 +1,20 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { cleanupDaemons, expectError, launchDaemon, sleep } from "./daemon-helpers.ts"
+import { cleanupDaemons, expectError, launchDaemon } from "./daemon-helpers.ts"
 
 afterEach(async () => {
   await cleanupDaemons()
 })
+
+const NEGATIVE_WAIT_MS = 300
+
+function expectTimedOutAfter(
+  result: { messages: unknown[]; notices: unknown[]; timedOut: boolean },
+  started: number,
+  timeoutMs: number,
+): void {
+  expect(result).toEqual({ messages: [], notices: [], timedOut: true })
+  expect(Date.now() - started).toBeGreaterThanOrEqual(timeoutMs - 25)
+}
 
 describe("long-poll wait", () => {
   test("returns immediately when unread messages exist and advances the cursor", async () => {
@@ -14,8 +25,11 @@ describe("long-poll wait", () => {
     await d.send("s1", channel.id, "hello") // seq 2
     expect((await d.listChannels("s2"))[0]!.unread).toBe(2)
 
-    const immediate = await d.wait("s2", { channels: ["W1"], timeoutMs: 300 })
+    const started = Date.now()
+    const immediate = await d.wait("s2", { channels: ["W1"], timeoutMs: 400 })
+    const elapsed = Date.now() - started
     expect(immediate.timedOut).toBe(false)
+    expect(elapsed).toBeLessThan(200) // far below the 400ms server timeout
     expect(immediate.notices).toEqual([])
     expect(immediate.messages.map((m) => m.channel)).toEqual([
       { id: channel.id, name: "W1" },
@@ -24,6 +38,15 @@ describe("long-poll wait", () => {
     expect(immediate.messages.map((m) => m.message.seq)).toEqual([1, 2])
     expect(immediate.messages.map((m) => m.message.text)).toEqual(["Channel created by Alice", "hello"])
     expect((await d.listChannels("s2"))[0]!.unread).toBe(0)
+
+    // Cursor advanced and persisted for the fast path.
+    const cursor = d.queryDb(
+      (db) =>
+        db
+          .query("SELECT last_read_seq AS lastReadSeq FROM members WHERE channel_id = ? AND alias_lower = ?")
+          .get(channel.id, "bob") as { lastReadSeq: number } | null,
+    )
+    expect(cursor).toEqual({ lastReadSeq: 2 })
 
     // History is intact after draining (cursor advanced, messages persisted).
     expect((await d.history("s2", channel.id)).messages).toHaveLength(2)
@@ -100,11 +123,13 @@ describe("long-poll wait", () => {
     await d.wait("s2", { timeoutMs: 300 }) // drain
 
     // Message in an unrelated channel does not wake a scoped wait.
-    let pending = d.wait("s2", { channels: ["A"], timeoutMs: 60 })
+    let started = Date.now()
+    let pending = d.wait("s2", { channels: ["A"], timeoutMs: NEGATIVE_WAIT_MS })
     await d.waitListening("Bob", "s2")
     await d.send("s1", b.id, "in B")
+    expect(Date.now() - started).toBeLessThan(NEGATIVE_WAIT_MS) // action happened before waiter expiry
     let result = await pending
-    expect(result).toEqual({ messages: [], notices: [], timedOut: true })
+    expectTimedOutAfter(result, started, NEGATIVE_WAIT_MS)
     expect((await d.listChannels("s2")).find((ch) => ch.id === b.id)!.unread).toBe(1)
     expect((await d.listChannels("s2")).find((ch) => ch.id === a.id)!.unread).toBe(0)
 
@@ -123,9 +148,22 @@ describe("long-poll wait", () => {
     expect(dup.timedOut).toBe(false)
     expect(dup.messages.map((m) => m.message.text)).toEqual(["in B"])
 
-    // Empty channel list waits (no immediate result) and times out.
-    const emptyScope = await d.wait("s2", { channels: [], timeoutMs: 40 })
-    expect(emptyScope).toEqual({ messages: [], notices: [], timedOut: true })
+    // Empty channel list waits (no immediate result), does not drain unread messages in other channels.
+    await d.send("s1", a.id, "unread in A")
+    await d.send("s1", b.id, "unread in B")
+    const unreadBefore = await d.listChannels("s2")
+    expect(unreadBefore.find((ch) => ch.id === a.id)!.unread).toBe(1)
+    expect(unreadBefore.find((ch) => ch.id === b.id)!.unread).toBe(1)
+
+    const emptyStarted = Date.now()
+    const emptyScope = await d.wait("s2", { channels: [], timeoutMs: NEGATIVE_WAIT_MS })
+    expectTimedOutAfter(emptyScope, emptyStarted, NEGATIVE_WAIT_MS)
+    const unreadAfter = await d.listChannels("s2")
+    expect(unreadAfter.find((ch) => ch.id === a.id)!.unread).toBe(1)
+    expect(unreadAfter.find((ch) => ch.id === b.id)!.unread).toBe(1)
+
+    // Drain the two unread messages before validation requests.
+    await d.wait("s2", { timeoutMs: 300 })
 
     // Validation.
     expectError(await d.fetchRaw("POST", "/v1/channels/wait", { sessionID: "s2", channels: ["Nope"], timeoutMs: 40 }), 404, "not_found")
@@ -144,10 +182,12 @@ describe("long-poll wait", () => {
     const ch = await d.createChannel("s1", "Multi", { members: ["bob"] })
     await d.wait("s2", { timeoutMs: 300 }) // drain
 
+    const started = Date.now()
     const p1 = d.wait("s2", { timeoutMs: 300 })
-    await d.waitListening("Bob", "s2")
     const p2 = d.wait("s2", { timeoutMs: 300 })
-    await sleep(25) // let the second wait register
+    await d.waitWaiters("Bob", 2) // deterministic: both long-polls registered before send
+    expect(d.waitersCount("Bob")).toBe(2)
+    await d.waitListening("Bob", "s2")
     await d.send("s1", ch.id, "only once")
 
     const [r1, r2] = await Promise.all([p1, p2])
@@ -162,8 +202,10 @@ describe("long-poll wait", () => {
     expect(withMessage[0]!.timedOut).toBe(false)
     expect(empty).toHaveLength(1)
     expect(empty[0]).toEqual({ messages: [], notices: [], timedOut: true })
+    expect(Date.now() - started).toBeGreaterThanOrEqual(300 - 25) // loser timed out after its full wait
 
     expect((await d.listChannels("s2"))[0]!.unread).toBe(0)
+    expect(d.waitersCount("Bob")).toBe(0)
     await d.waitListening("Bob", "s2", false)
   })
 
@@ -217,9 +259,51 @@ describe("long-poll wait", () => {
     await d.waitListening("Bob", "s2")
     await d.humanRemoveMember(r3.id, "Bob")
     result = await pending
-    expect(result.notices.map((n) => n.channel)).toEqual([{ id: r3.id, name: "R3" }])
-    expect(result.timedOut).toBe(false)
+    expect(result).toEqual({
+      messages: [],
+      notices: [
+        {
+          type: "removed_from_channel",
+          channel: { id: r3.id, name: "R3" },
+          text: 'You were removed from channel "R3"',
+        },
+      ],
+      timedOut: false,
+    })
     expect((await d.listChannels("s2")).map((c) => c.id)).toEqual([r4.id])
+
+    // A waiter scoped to another channel is not notified when Bob is removed from a different channel.
+    const r5 = await d.createChannel("s1", "R5", { members: ["bob"] })
+    await d.wait("s2", { timeoutMs: 300 }) // drain r5
+    let started = Date.now()
+    pending = d.wait("s2", { channels: ["R4"], timeoutMs: NEGATIVE_WAIT_MS })
+    await d.waitListening("Bob", "s2")
+    await d.humanRemoveMember(r5.id, "Bob")
+    expect(Date.now() - started).toBeLessThan(NEGATIVE_WAIT_MS)
+    result = await pending
+    expectTimedOutAfter(result, started, NEGATIVE_WAIT_MS)
+    expect((await d.listChannels("s2")).map((c) => c.id)).toEqual([r4.id])
+    expect((await d.history("s1", r5.id)).messages.at(-1)).toMatchObject({
+      kind: "system",
+      text: "human removed Bob",
+    })
+
+    // Likewise when Bob leaves a different channel than the waiter scope.
+    const r6 = await d.createChannel("s1", "R6", { members: ["bob"] })
+    await d.wait("s2", { timeoutMs: 300 }) // drain r6
+    started = Date.now()
+    pending = d.wait("s2", { channels: ["R4"], timeoutMs: NEGATIVE_WAIT_MS })
+    await d.waitListening("Bob", "s2")
+    const leftOther = await d.leave("s2", r6.id)
+    expect(leftOther.left).toBe(true)
+    expect(Date.now() - started).toBeLessThan(NEGATIVE_WAIT_MS)
+    result = await pending
+    expectTimedOutAfter(result, started, NEGATIVE_WAIT_MS)
+    expect((await d.listChannels("s2")).map((c) => c.id)).toEqual([r4.id])
+    expect((await d.history("s1", r6.id)).messages.at(-1)).toMatchObject({
+      kind: "system",
+      text: "Bob left the channel",
+    })
 
     // Removing a member produces a system message for remaining members.
     const history = await d.history("s1", r3.id)
@@ -233,14 +317,17 @@ describe("long-poll wait", () => {
     const d1 = await d.createChannel("s1", "D1", { members: ["bob"] })
     const d2 = await d.createChannel("s1", "D2", { members: ["bob"] })
     const other = await d.createChannel("s1", "Other")
-    await d.wait("s2", { timeoutMs: 300 }) // drain
+    await d.wait("s2", { timeoutMs: 400 }) // drain
 
     // Deleting a channel Bob does not belong to does not wake his all-channel wait.
-    let pending = d.wait("s2", { timeoutMs: 60 })
+    let started = Date.now()
+    let pending = d.wait("s2", { timeoutMs: NEGATIVE_WAIT_MS })
     await d.waitListening("Bob", "s2")
     await d.humanDelete(other.id)
+    expect(Date.now() - started).toBeLessThan(NEGATIVE_WAIT_MS)
     let result = await pending
-    expect(result).toEqual({ messages: [], notices: [], timedOut: true })
+    expectTimedOutAfter(result, started, NEGATIVE_WAIT_MS)
+    expect((await d.humanList()).map((c) => c.id).sort()).toEqual([d1.id, d2.id].sort())
 
     // Deleting a channel Bob belongs to wakes the all-channel wait with a notice only.
     pending = d.wait("s2", { timeoutMs: 300 })
@@ -266,6 +353,7 @@ describe("long-poll wait", () => {
     await d.waitListening("Bob", "s2")
     await d.humanDelete(d2.id)
     result = await pending
+    expect(result.timedOut).toBe(false)
     expect(result.messages).toEqual([])
     expect(result.notices).toEqual([
       {
@@ -279,12 +367,15 @@ describe("long-poll wait", () => {
     const x = await d.createChannel("s1", "X", { members: ["bob"] })
     const y = await d.createChannel("s1", "Y", { members: ["bob"] })
     await d.wait("s2", { timeoutMs: 300 }) // drain
-    pending = d.wait("s2", { channels: ["X"], timeoutMs: 60 })
+    started = Date.now()
+    pending = d.wait("s2", { channels: ["X"], timeoutMs: NEGATIVE_WAIT_MS })
     await d.waitListening("Bob", "s2")
     await d.humanDelete(y.id)
+    expect(Date.now() - started).toBeLessThan(NEGATIVE_WAIT_MS)
     result = await pending
-    expect(result).toEqual({ messages: [], notices: [], timedOut: true })
+    expectTimedOutAfter(result, started, NEGATIVE_WAIT_MS)
     expect((await d.listChannels("s2")).map((c) => c.id)).toEqual([x.id])
+    expect((await d.humanList()).map((c) => c.id)).toEqual([x.id])
   })
 
   test("all-channel waiter woken by being added receives recent context and a member_added notice", async () => {
@@ -299,11 +390,14 @@ describe("long-poll wait", () => {
     await d.wait("s2", { timeoutMs: 300 }) // drain Other's creation message
 
     // Scoped waiter on Other is not woken by being added to Base.
-    let pending = d.wait("s2", { channels: ["Other"], timeoutMs: 60 })
+    const started = Date.now()
+    let pending = d.wait("s2", { channels: ["Other"], timeoutMs: NEGATIVE_WAIT_MS })
     await d.waitListening("Bob", "s2")
     await d.addMember("s1", base.id, "Bob")
+    expect(Date.now() - started).toBeLessThan(NEGATIVE_WAIT_MS)
     let result = await pending
-    expect(result).toEqual({ messages: [], notices: [], timedOut: true })
+    expectTimedOutAfter(result, started, NEGATIVE_WAIT_MS)
+    expect((await d.listChannels("s2")).find((c) => c.id === base.id)!.unread).toBe(4)
 
     // Drain the unread context that accumulated in Base (cursor was 0).
     const drained = await d.wait("s2", { timeoutMs: 300 })
@@ -343,33 +437,45 @@ describe("long-poll wait", () => {
     const d = await launchDaemon({ minWaitMs: 30, maxWaitMs: 120, defaultWaitMs: 80 })
     await d.register("s1", "Alice")
     await d.register("s2", "Bob")
-    const ch = await d.createChannel("s1", "Timed", { members: ["bob"] })
+    await d.createChannel("s1", "Timed", { members: ["bob"] })
     await d.wait("s2", { timeoutMs: 80 }) // drain
 
-    // Below min -> clamped up to 30ms.
+    // Below min -> clamped up to 30ms (distinguishable from 1ms and the 80ms default).
     let started = Date.now()
     let res = await d.wait("s2", { timeoutMs: 1 })
     expect(res).toEqual({ messages: [], notices: [], timedOut: true })
-    expect(Date.now() - started).toBeGreaterThanOrEqual(25)
+    let elapsed = Date.now() - started
+    expect(elapsed).toBeGreaterThanOrEqual(20)
+    expect(elapsed).toBeLessThan(65)
 
-    // Omitted -> defaultWaitMs (80ms).
+    // Omitted -> defaultWaitMs (80ms), distinct from min 30ms and max 120ms.
     started = Date.now()
     res = await d.wait("s2")
     expect(res).toEqual({ messages: [], notices: [], timedOut: true })
-    expect(Date.now() - started).toBeGreaterThanOrEqual(65)
+    elapsed = Date.now() - started
+    expect(elapsed).toBeGreaterThanOrEqual(65)
+    expect(elapsed).toBeLessThan(105)
 
-    // Above max -> clamped down to 120ms.
+    // Above max -> clamped down to 120ms (distinguishable from default 80ms and 99999ms).
     started = Date.now()
     res = await d.wait("s2", { timeoutMs: 99_999 })
     expect(res).toEqual({ messages: [], notices: [], timedOut: true })
-    const elapsed = Date.now() - started
-    expect(elapsed).toBeGreaterThanOrEqual(105)
-    expect(elapsed).toBeLessThan(1_000)
+    elapsed = Date.now() - started
+    expect(elapsed).toBeGreaterThanOrEqual(110)
+    expect(elapsed).toBeLessThan(500)
 
-    // Client abort removes the waiter and presence clears; unread messages are not lost.
+    // Client abort removes the waiter and clears presence promptly; unread messages are preserved.
+    const abortDaemon = await launchDaemon({ minWaitMs: 30, maxWaitMs: 10_000, defaultWaitMs: 10_000 })
+    await abortDaemon.register("s1", "Alice")
+    await abortDaemon.register("s2", "Bob")
+    const abortChannel = await abortDaemon.createChannel("s1", "Abortable", { members: ["bob"] })
+    await abortDaemon.wait("s2", { timeoutMs: 300 }) // drain
+
     const ac = new AbortController()
-    const pending = d.wait("s2", { timeoutMs: 120 }, ac.signal)
-    await d.waitListening("Bob", "s2")
+    const pending = abortDaemon.wait("s2", { timeoutMs: 10_000 }, ac.signal)
+    await abortDaemon.waitWaiters("Bob", 1)
+    await abortDaemon.waitListening("Bob", "s2")
+    const abortStarted = Date.now()
     ac.abort()
     let aborted = false
     try {
@@ -378,12 +484,16 @@ describe("long-poll wait", () => {
       aborted = true
     }
     expect(aborted).toBe(true)
-    await d.waitListening("Bob", "s2", false)
+    await abortDaemon.waitWaiters("Bob", 0, 1_000)
+    await abortDaemon.waitListening("Bob", "s2", false, 1_000)
+    expect(Date.now() - abortStarted).toBeLessThan(2_000) // far below the 10s server timeout
+    expect(abortDaemon.waitersCount("Bob")).toBe(0)
 
-    await d.send("s1", ch.id, "after abort")
-    expect((await d.listChannels("s2"))[0]!.unread).toBe(1)
-    const drained = await d.wait("s2", { timeoutMs: 80 })
+    await abortDaemon.send("s1", abortChannel.id, "after abort")
+    expect((await abortDaemon.listChannels("s2"))[0]!.unread).toBe(1)
+    const drained = await abortDaemon.wait("s2", { timeoutMs: 80 })
     expect(drained.timedOut).toBe(false)
     expect(drained.messages.map((m) => m.message.text)).toEqual(["after abort"])
+    expect((await abortDaemon.listChannels("s2"))[0]!.unread).toBe(0)
   })
 })
