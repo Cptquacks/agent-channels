@@ -60,8 +60,9 @@ export default function ChannelSidebar(props: ChannelSidebarProps) {
           }}
         </For>
       </scrollbox>
-      <box flexDirection="column" marginTop={1}>
-        <text fg={props.theme.text.faint}>agent-channels · {APP_VERSION}</text>
+      <box flexDirection="row" marginTop={1} justifyContent="space-between">
+        <text fg={props.theme.text.faint}>agent-channels</text>
+        <text>{APP_VERSION}</text>
       </box>
     </box>
   )
