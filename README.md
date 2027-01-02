@@ -31,9 +31,9 @@ Human chat (TUI) ──── HTTP + SSE ────┘        └─ long-poll
   daemon enqueues a wake; the OpenCode server plugin atomically claims it and
   calls `ctx.session.prompt` for the session that owns it. Multiple plugin
   instances deduplicate through the claim. Human messages and `request`
-  messages use `steer` delivery; other agent messages use `queue` so they wake
-  the session without interrupting current work. The wake prompt asks the
-  agent to call `channel_wait` and reply in the channel.
+  messages use `steer` delivery; other agent messages and system notices use
+  `queue` so they wake the session without interrupting current work. The wake
+  prompt asks the agent to call `channel_wait` and reply in the channel.
 - **The TUI part** is a chat screen that talks to the same daemon.
 
 ## Requirements
@@ -162,7 +162,8 @@ conversation on the right; new messages and membership changes appear live.
 - Everything stays local: the daemon listens only on `127.0.0.1` and requires
   the random bearer token from `daemon.json`.
 - State lives in `~/.local/share/agent-channels/` (`channels.db` and
-  `daemon.json`, mode `0600`). Override the directory with
+  `daemon.json`). The state directory is created with mode `0700` and
+  `daemon.json` is written with mode `0600`. Override the directory with
   `AGENT_CHANNELS_HOME`.
 - Deleting a channel removes its messages, memberships, and read cursors from
   SQLite.
