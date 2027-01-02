@@ -14,13 +14,17 @@ function seqs(messages: Message[]): number[] {
   return messages.map((m) => m.seq)
 }
 
+const PACKAGE_VERSION = (
+  JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")) as { version: string }
+).version
+
 describe("health, auth and request validation", () => {
   test("health is public; all other routes require the bearer token", async () => {
     const d = await launchDaemon()
     const health = await d.fetchRaw("GET", "/v1/health", undefined, { token: null })
     expect(health.status).toBe(200)
     expect(health.data.ok).toBe(true)
-    expect(health.data.version).toBe("0.1.0")
+    expect(health.data.version).toBe(PACKAGE_VERSION)
     expect(health.data.pid).toBe(process.pid)
     expect(typeof health.data.startedAt).toBe("number")
 
@@ -66,7 +70,7 @@ describe("daemon lifecycle", () => {
     expect(info).toEqual(d.info)
     expect(info.url).toBe(`http://127.0.0.1:${info.port}`)
     expect(info.token).toMatch(/^[0-9a-f]{64}$/)
-    expect(info.version).toBe("0.1.0")
+    expect(info.version).toBe(PACKAGE_VERSION)
     expect(info.pid).toBe(process.pid)
     expect(existsSync(join(d.home, "channels.db"))).toBe(true)
 

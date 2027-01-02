@@ -1,5 +1,6 @@
 import { For, Show } from "solid-js"
 import type { ChannelSummary } from "../../shared/types.ts"
+import { APP_VERSION } from "../../shared/version.ts"
 import { truncate, type TuiTheme } from "../format.ts"
 
 export interface ChannelSidebarProps {
@@ -60,7 +61,7 @@ export default function ChannelSidebar(props: ChannelSidebarProps) {
         </For>
       </scrollbox>
       <box flexDirection="column" marginTop={1}>
-        <text fg={props.theme.text.faint}>human · administrator</text>
+        <text fg={props.theme.text.faint}>agent-channels · {APP_VERSION}</text>
       </box>
     </box>
   )

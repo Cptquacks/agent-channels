@@ -15,12 +15,11 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { DEFAULT_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS, MIN_WAIT_TIMEOUT_MS } from "../shared/types.ts"
 import type { DaemonInfo } from "../shared/types.ts"
+import { APP_VERSION } from "../shared/version.ts"
 import { openDatabase } from "./db.ts"
 import { startHttpServer } from "./http.ts"
 import type { RunningHttpServer } from "./http.ts"
 import { ChannelService } from "./service.ts"
-
-export const DAEMON_VERSION = "0.1.0"
 
 export interface StartDaemonOptions {
   home?: string
@@ -220,7 +219,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
     httpServer = startHttpServer({
       service,
       token,
-      version: DAEMON_VERSION,
+      version: APP_VERSION,
       pid: process.pid,
       startedAt,
       idleHeartbeatMs: options.idleHeartbeatMs,
@@ -232,7 +231,7 @@ export async function startDaemon(options: StartDaemonOptions = {}): Promise<Dae
       token,
       pid: process.pid,
       startedAt,
-      version: DAEMON_VERSION,
+      version: APP_VERSION,
     }
     writeDaemonInfoAtomic(daemonPath, info)
     owned = true
