@@ -1,6 +1,6 @@
 {
   "name": "opencode-agent-channels",
-  "version": "0.1.0",
+  "version": "1.2.0",
   "description": "Local coordination channels for OpenCode agents, with a human chat view.",
   "type": "module",
   "exports": {
